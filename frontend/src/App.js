@@ -656,13 +656,31 @@ function NavItemWithTooltip({ item, expanded, active, onClick }) {
 
 /* ─────────────────────────── PROFILE MODAL COMPONENT ─────────────────────────── */
 function ProfileModal({ isOpen, onClose, profileData, profilePhoto, initials, loading, error, account }) {
-  const [activeTab, setActiveTab] = useState('work');
+  const [activeTab, setActiveTab] = useState('overview');
+  const fullAddress = profileData
+    ? [
+        profileData.streetAddress,
+        profileData.city,
+        profileData.state,
+        profileData.postalCode,
+        profileData.country,
+      ].filter(Boolean).join(', ')
+    : '';
+  const overviewFields = profileData ? [
+    { label: 'Email', value: profileData.email || 'Not provided' },
+    { label: 'Company', value: profileData.companyName || 'Not provided' },
+    { label: 'Office Location', value: profileData.officeLocation || 'Not provided' },
+    { label: 'Mobile Phone', value: profileData.mobilePhone || 'Not provided' },
+    { label: 'Business Phone', value: profileData.businessPhones?.join(', ') || '—' },
+    { label: 'Address', value: fullAddress || 'Not provided' },
+  ] : [];
 
   useEffect(() => {
     const handleKeyDown = (e) => {
       if (e.key === 'Escape') onClose();
     };
     if (isOpen) {
+      setActiveTab('overview');
       document.addEventListener('keydown', handleKeyDown);
     }
     return () => document.removeEventListener('keydown', handleKeyDown);
@@ -959,6 +977,131 @@ function ProfileModal({ isOpen, onClose, profileData, profilePhoto, initials, lo
           border-radius: 3px;
         }
 
+        .pm-container {
+          max-width: 720px;
+          border-radius: 12px;
+          border-color: #e5e7eb;
+          box-shadow: 0 20px 50px rgba(15, 23, 42, 0.22);
+        }
+        .pm-header {
+          padding: 22px 24px 0;
+          color: #002060;
+          background: #fff;
+          border-bottom: 1px solid #e5e7eb;
+        }
+        .pm-heading {
+          margin-bottom: 24px;
+          font-size: 20px;
+          font-weight: 600;
+        }
+        .pm-close-btn {
+          top: 16px;
+          right: 16px;
+          width: 36px;
+          height: 36px;
+          border-radius: 6px;
+          background: transparent;
+          color: #374151;
+          font-size: 20px;
+        }
+        .pm-close-btn:hover {
+          background: #f3f4f6;
+          color: #111827;
+          transform: none;
+        }
+        .pm-profile-summary {
+          gap: 24px;
+          margin-bottom: 20px;
+          padding-bottom: 20px;
+          border-bottom: 1px solid #e5e7eb;
+        }
+        .pm-avatar {
+          width: 90px;
+          height: 90px;
+          border: 0;
+          background: #ed8500;
+          box-shadow: 0 6px 16px rgba(237, 133, 0, 0.2);
+          flex-shrink: 0;
+        }
+        .pm-meta-name {
+          margin-bottom: 6px;
+          color: #002060;
+          font-size: 24px;
+        }
+        .pm-meta-email {
+          color: #6b7280;
+          font-size: 16px;
+        }
+        .pm-tabs { gap: 24px; }
+        .pm-tab { color: #64748b; }
+        .pm-tab:hover, .pm-tab.active { color: #002060; }
+        .pm-tab.active::after { background: #ed8500; }
+        .pm-body {
+          padding: 24px;
+          background: #fff;
+        }
+        .pm-grid {
+          column-gap: 28px;
+          row-gap: 20px;
+        }
+        .pm-field {
+          min-width: 0;
+          padding: 0;
+          border: 0;
+          border-radius: 0;
+          background: transparent;
+        }
+        .pm-field:hover {
+          border-color: transparent;
+          transform: none;
+          box-shadow: none;
+        }
+        .pm-field-icon { display: none; }
+        .pm-field-content { min-width: 0; }
+        .pm-field-label {
+          margin-bottom: 6px;
+          color: #526174;
+          font-size: 12px;
+          letter-spacing: 0.07em;
+          line-height: 1.4;
+        }
+        .pm-field-value {
+          color: #111827;
+          font-size: 17px;
+          font-weight: 600;
+          line-height: 1.45;
+        }
+        .pm-field-value.mono {
+          display: block;
+          padding: 0;
+          background: transparent;
+          font-family: inherit;
+          font-size: 17px;
+        }
+        .pm-badge-dept {
+          background: #f1f5f9;
+          color: #002060;
+        }
+        .pm-footer {
+          display: flex;
+          justify-content: flex-end;
+          padding: 16px 20px;
+          background: #f3f4f6;
+          border-top: 1px solid #e5e7eb;
+        }
+        .pm-footer-btn {
+          padding: 10px 20px;
+          border: 1px solid #d1d5db;
+          border-radius: 6px;
+          background: #fff;
+          color: #111827;
+          font-family: inherit;
+          font-size: 14px;
+          font-weight: 500;
+          cursor: pointer;
+        }
+        .pm-footer-btn:hover { background: #f9fafb; }
+
         @media (max-width: 500px) {
           .pm-grid {
             grid-template-columns: 1fr;
@@ -966,22 +1109,27 @@ function ProfileModal({ isOpen, onClose, profileData, profilePhoto, initials, lo
           .pm-full-width {
             grid-column: span 1;
           }
-          .pm-profile-summary {
-            flex-direction: column;
-            text-align: center;
-            gap: 12px;
-          }
           .pm-tabs {
-            justify-content: center;
+            gap: 18px;
+            overflow-x: auto;
           }
+          .pm-profile-summary { flex-direction: row; text-align: left; gap: 16px; }
+          .pm-body { padding: 20px; }
         }
       `}</style>
 
       <div className="pm-overlay" onClick={onClose}>
-        <div className="pm-container" onClick={(e) => e.stopPropagation()}>
+        <div
+          className="pm-container"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="pm-heading"
+          onClick={(e) => e.stopPropagation()}
+        >
           
           <div className="pm-header">
-            <button className="pm-close-btn" onClick={onClose}>✕</button>
+            <div className="pm-heading" id="pm-heading">My Profile</div>
+            <button className="pm-close-btn" onClick={onClose} aria-label="Close profile">✕</button>
             
             <div className="pm-profile-summary">
               <div className="pm-avatar">
@@ -992,12 +1140,23 @@ function ProfileModal({ isOpen, onClose, profileData, profilePhoto, initials, lo
                 )}
               </div>
               <div>
-                <div className="pm-meta-name">{account?.name || 'Unknown User'}</div>
-                <div className="pm-meta-email">{account?.username || ''}</div>
+                <div className="pm-meta-name">{profileData?.name || account?.name || 'Unknown User'}</div>
+                <div className="pm-meta-email">{profileData?.jobTitle || 'Job title not provided'}</div>
+                <div style={{ marginTop: '10px' }}>
+                  <span className="pm-badge pm-badge-dept">
+                    {profileData?.department || 'Department not provided'}
+                  </span>
+                </div>
               </div>
             </div>
 
             <div className="pm-tabs">
+              <button
+                className={`pm-tab ${activeTab === 'overview' ? 'active' : ''}`}
+                onClick={() => setActiveTab('overview')}
+              >
+                Overview
+              </button>
               <button 
                 className={`pm-tab ${activeTab === 'work' ? 'active' : ''}`}
                 onClick={() => setActiveTab('work')}
@@ -1036,6 +1195,15 @@ function ProfileModal({ isOpen, onClose, profileData, profilePhoto, initials, lo
 
             {!loading && !error && profileData && (
               <div className="pm-grid">
+                {activeTab === 'overview' && overviewFields.map(field => (
+                  <div className="pm-field" key={field.label}>
+                    <div className="pm-field-content">
+                      <div className="pm-field-label">{field.label}</div>
+                      <div className="pm-field-value">{field.value}</div>
+                    </div>
+                  </div>
+                ))}
+
                 {activeTab === 'work' && (
                   <>
                     <div className="pm-field">
@@ -1170,6 +1338,9 @@ function ProfileModal({ isOpen, onClose, profileData, profilePhoto, initials, lo
                 )}
               </div>
             )}
+          </div>
+          <div className="pm-footer">
+            <button className="pm-footer-btn" onClick={onClose}>Close</button>
           </div>
         </div>
       </div>
@@ -1378,7 +1549,7 @@ function Header({ logout }) {
       });
       const token = response.accessToken;
       const graphRes = await fetch(
-        'https://graph.microsoft.com/v1.0/me?$select=displayName,mail,userPrincipalName,department,employeeId,mobilePhone,streetAddress,state,postalCode,jobTitle,manager&$expand=manager($select=displayName)',
+        'https://graph.microsoft.com/v1.0/me?$select=displayName,mail,userPrincipalName,department,employeeId,mobilePhone,businessPhones,companyName,officeLocation,streetAddress,city,state,postalCode,country,jobTitle,manager&$expand=manager($select=displayName)',
         { headers: { Authorization: `Bearer ${token}`, 'ConsistencyLevel': 'eventual' } }
       );
       if (!graphRes.ok) throw new Error(`Graph ${graphRes.status}`);
@@ -1389,9 +1560,14 @@ function Header({ logout }) {
         department:    data.department || '',
         employeeId:    data.employeeId || '',
         mobilePhone:   data.mobilePhone || '',
+        businessPhones: data.businessPhones || [],
+        companyName:   data.companyName || '',
+        officeLocation: data.officeLocation || '',
         streetAddress: data.streetAddress || '',
+        city:          data.city || '',
         state:         data.state || '',
         postalCode:    data.postalCode || '',
+        country:       data.country || '',
         jobTitle:      data.jobTitle || '',
         manager:       data.manager ? data.manager.displayName || '' : '',
       });

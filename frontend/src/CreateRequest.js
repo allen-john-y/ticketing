@@ -45,16 +45,15 @@ function CreateRequest() {
   const [userSearchResults, setUserSearchResults] = useState([]);
   const [searchingUsers, setSearchingUsers] = useState(false);
   const [showUserDropdown, setShowUserDropdown] = useState(false);
+  const [userSearchError, setUserSearchError] = useState('');
+  const userSearchAttemptRef = useRef(0);
   const userDropdownRef = useRef(null);
   const userInputRef = useRef(null);
   const fileInputRef = useRef(null);
 
   const [pwOnBehalf, setPwOnBehalf] = useState('Self');
-  const [pwTargetEmail, setPwTargetEmail] = useState('');
+  const [pwTargetUser, setPwTargetUser] = useState(null);
   const [pwDeliveryEmail, setPwDeliveryEmail] = useState('');
-  const [verifyStatus, setVerifyStatus] = useState('idle');
-  const [verifiedName, setVerifiedName] = useState('');
-  const [verifyError, setVerifyError] = useState('');
 
   const [isDeviceAdmin, setIsDeviceAdmin] = useState(false);
   const [groupsLoading, setGroupsLoading] = useState(false);
@@ -161,11 +160,14 @@ function CreateRequest() {
     setOnBehalfUser({ id: '', name: '', mail: '' });
     setAttachments([]);
     setPwOnBehalf('Self');
-    setPwTargetEmail('');
+    setPwTargetUser(null);
     setPwDeliveryEmail('');
-    setVerifyStatus('idle');
-    setVerifiedName('');
-    setVerifyError('');
+    setUserSearchQuery('');
+    setUserSearchResults([]);
+    setUserSearchError('');
+    setShowUserDropdown(false);
+    setSearchingUsers(false);
+    userSearchAttemptRef.current += 1;
     setIsDeviceAdmin(false);
   };
 
@@ -174,37 +176,19 @@ function CreateRequest() {
     setSelectedService(null);
   };
 
-  const handleVerifyTargetUser = async () => {
-    const email = pwTargetEmail.trim();
-    setVerifyError(''); setVerifiedName(''); setVerifyStatus('idle');
-    if (!email) { setVerifyError("Please enter the target user's company email."); return; }
-    setVerifyStatus('verifying');
-    try {
-      const token = await instance.acquireTokenSilent({ scopes: ['User.Read'], account: accounts[0] });
-      const res = await axios.post(
-        `${BACKEND}/verify-user`,
-        { email },
-        { headers: { Authorization: `Bearer ${token.accessToken}` } }
-      );
-      if (res.data?.exists) {
-        setVerifyStatus('verified');
-        setVerifiedName(res.data.displayName || res.data.mail || email);
-        setPwTargetEmail(res.data.mail || email);
-      } else {
-        setVerifyStatus('notfound');
-        setVerifyError('User not found in Azure AD.');
-      }
-    } catch (err) {
-      setVerifyStatus('error');
-      setVerifyError(err?.response?.data?.message || err.message || 'Verification failed');
-    }
-  };
-
   const searchUsers = async (query) => {
     if (!query || query.trim().length < 2) {
-      setUserSearchResults([]); setShowUserDropdown(false); setSearchingUsers(false); return;
+      userSearchAttemptRef.current += 1;
+      setUserSearchResults([]);
+      setShowUserDropdown(false);
+      setSearchingUsers(false);
+      setUserSearchError('');
+      return;
     }
-    setSearchingUsers(true); setShowUserDropdown(true);
+    const searchAttempt = ++userSearchAttemptRef.current;
+    setSearchingUsers(true);
+    setShowUserDropdown(true);
+    setUserSearchError('');
     try {
       const token = await instance.acquireTokenSilent({ scopes: ['User.Read.All'], account: accounts[0] });
       const q = query.trim().replace(/'/g, "''");
@@ -213,16 +197,23 @@ function CreateRequest() {
         `https://graph.microsoft.com/v1.0/users?$filter=${encodeURIComponent(filter)}&$select=id,displayName,mail,userPrincipalName&$top=5`,
         { headers: { Authorization: `Bearer ${token.accessToken}` } }
       );
+      if (!res.ok) throw new Error(`Directory search failed with status ${res.status}`);
       const data = await res.json();
-      setUserSearchResults((data.value || []).map(u => ({
-        id: u.id,
-        displayName: u.displayName || u.mail || '(no name)',
-        mail: u.mail || u.userPrincipalName || '',
-      })));
+      if (searchAttempt === userSearchAttemptRef.current) {
+        setUserSearchResults((data.value || []).map(u => ({
+          id: u.id,
+          displayName: u.displayName || u.mail || '(no name)',
+          mail: u.mail || u.userPrincipalName || '',
+        })));
+      }
     } catch (err) {
-      setUserSearchResults([]);
+      if (searchAttempt === userSearchAttemptRef.current) {
+        console.error('Error searching directory users:', err);
+        setUserSearchResults([]);
+        setUserSearchError('Unable to search directory users. Please try again.');
+      }
     } finally {
-      setSearchingUsers(false);
+      if (searchAttempt === userSearchAttemptRef.current) setSearchingUsers(false);
     }
   };
 
@@ -230,7 +221,22 @@ function CreateRequest() {
   
   const selectOnBehalfUser = (user) => {
     setOnBehalfUser({ id: user.id, name: user.displayName, mail: user.mail });
-    setUserSearchQuery(''); setUserSearchResults([]); setShowUserDropdown(false);
+    userSearchAttemptRef.current += 1;
+    setUserSearchQuery('');
+    setUserSearchResults([]);
+    setShowUserDropdown(false);
+    setSearchingUsers(false);
+    setUserSearchError('');
+  };
+
+  const selectPasswordResetUser = (user) => {
+    setPwTargetUser({ id: user.id, name: user.displayName, mail: user.mail });
+    userSearchAttemptRef.current += 1;
+    setUserSearchQuery('');
+    setUserSearchResults([]);
+    setShowUserDropdown(false);
+    setSearchingUsers(false);
+    setUserSearchError('');
   };
 
   const handleFileSelect = async (e) => {
@@ -286,12 +292,8 @@ function CreateRequest() {
 
     if (isPasswordReset) {
       if (pwOnBehalf === 'Other') {
-        if (!pwTargetEmail.trim()) { 
-          showToast("Please enter the target user's company email.", 'error'); 
-          return; 
-        }
-        if (verifyStatus !== 'verified') { 
-          showToast("Please verify the target user's email first.", 'error'); 
+        if (!pwTargetUser?.mail) {
+          showToast("Please select the target user from the directory.", 'error');
           return; 
         }
       }
@@ -333,8 +335,8 @@ function CreateRequest() {
         // ✅ NEW
         ...(isPasswordReset && {
           pwOnBehalf,
-          pwTargetEmail: pwOnBehalf === 'Other' ? pwTargetEmail.trim() : currentUser.username || '',
-          pwTargetName: pwOnBehalf === 'Other' ? verifiedName : currentUser.name || '',
+          pwTargetEmail: pwOnBehalf === 'Other' ? pwTargetUser?.mail || '' : currentUser.username || '',
+          pwTargetName: pwOnBehalf === 'Other' ? pwTargetUser?.name || '' : currentUser.name || '',
           pwDeliveryEmail: pwDeliveryEmail.trim(),
         }),
       };
@@ -672,35 +674,6 @@ function CreateRequest() {
       min-height: 140px;
     }
 
-    .cr-verify-btn {
-      padding: 14px 24px;
-      background: var(--navy);
-      color: white;
-      border: none;
-      border-radius: 14px;
-      font-size: 14px; font-weight: 700;
-      cursor: pointer;
-      font-family: 'Sora', sans-serif;
-      white-space: nowrap;
-      transition: all 0.2s;
-    }
-    .cr-verify-btn:hover:not(:disabled) {
-      background: var(--navy2);
-    }
-    .cr-verify-btn:disabled {
-      opacity: 0.5;
-      cursor: not-allowed;
-    }
-
-    .cr-verify-status {
-      font-size: 13px; padding: 12px 16px; border-radius: 12px;
-      margin-top: 12px;
-    }
-    .cr-verify-idle { background: var(--bg); color: var(--muted); border: 1.5px solid var(--border); }
-    .cr-verify-info { background: rgba(0,32,96,0.05); color: var(--navy); border: 1.5px solid var(--navy); }
-    .cr-verify-ok { background: rgba(16,185,129,0.08); color: #065f46; border: 1.5px solid #10b981; }
-    .cr-verify-err { background: rgba(239,68,68,0.08); color: #991b1b; border: 1.5px solid #ef4444; }
-
     .cr-info-banner {
       background: rgba(0,32,96,0.04);
       border: 1.5px solid var(--border);
@@ -932,14 +905,6 @@ function CreateRequest() {
     }
   `;
 
-  // Get verify status style
-  const getVerifyStyle = () => {
-    if (verifyStatus === 'verified') return 'cr-verify-ok';
-    if (verifyStatus === 'notfound' || verifyStatus === 'error') return 'cr-verify-err';
-    if (verifyStatus === 'verifying') return 'cr-verify-info';
-    return 'cr-verify-idle';
-  };
-
   return (
     <div className="cr-page">
       <style>{sharedCSS}</style>
@@ -1090,10 +1055,14 @@ function CreateRequest() {
                       value={pwOnBehalf}
                       onChange={e => {
                         setPwOnBehalf(e.target.value);
-                        setPwTargetEmail('');
-                        setVerifyStatus('idle');
-                        setVerifiedName('');
-                        setVerifyError('');
+                        setPwTargetUser(null);
+                        setPwDeliveryEmail('');
+                        setUserSearchQuery('');
+                        setUserSearchResults([]);
+                        setUserSearchError('');
+                        setShowUserDropdown(false);
+                        setSearchingUsers(false);
+                        userSearchAttemptRef.current += 1;
                       }}
                     >
                       <option value="Self">Myself</option>
@@ -1101,44 +1070,59 @@ function CreateRequest() {
                     </select>
 
                     {pwOnBehalf === 'Other' && (
-                      <div style={{ marginTop: '16px' }}>
+                      <div style={{ marginTop: '16px', position: 'relative' }}>
                         <label className="cr-form-label">
-                          Target user email <span className="required">*</span>
+                          Target user <span className="required">*</span>
                         </label>
-                        <div style={{ display: 'flex', gap: '12px' }}>
-                          <input
-                            className="cr-form-input"
-                            style={{ flex: 1 }}
-                            type="text"
-                            placeholder="Company email"
-                            value={pwTargetEmail}
-                            onChange={e => {
-                              setPwTargetEmail(e.target.value);
-                              setVerifyStatus('idle');
-                              setVerifiedName('');
-                              setVerifyError('');
-                            }}
-                          />
-                          <button
-                            type="button"
-                            className="cr-verify-btn"
-                            onClick={handleVerifyTargetUser}
-                            disabled={verifyStatus === 'verifying'}
-                          >
-                            {verifyStatus === 'verifying' ? 'Verifying...' : 'Verify'}
-                          </button>
-                        </div>
-                        <div className={`cr-verify-status ${getVerifyStyle()}`}>
-                          {verifyStatus === 'idle' && 'Click Verify to confirm the user exists'}
-                          {verifyStatus === 'verifying' && 'Verifying...'}
-                          {verifyStatus === 'verified' && `✓ Verified: ${verifiedName}`}
-                          {verifyStatus === 'notfound' && '✕ User not found'}
-                          {verifyStatus === 'error' && `✕ ${verifyError}`}
-                        </div>
+                        <input
+                          ref={userInputRef}
+                          className="cr-form-input"
+                          placeholder={pwTargetUser ? 'Search to change selected user...' : 'Search by name or company email...'}
+                          value={pwTargetUser ? '' : userSearchQuery}
+                          onChange={e => {
+                            if (pwTargetUser) {
+                              setPwTargetUser(null);
+                              setPwDeliveryEmail('');
+                            }
+                            handleUserSearch(e.target.value);
+                          }}
+                          onFocus={() => userSearchQuery.length >= 2 && setShowUserDropdown(true)}
+                          autoComplete="off"
+                        />
+                        {searchingUsers && (
+                          <div style={{ fontSize: '12px', color: '#64748b', marginTop: '8px' }}>
+                            Searching directory...
+                          </div>
+                        )}
+                        {showUserDropdown && (
+                          <div ref={userDropdownRef} className="cr-user-dropdown">
+                            {userSearchResults.map(user => (
+                              <div key={user.id} className="cr-dd-item" onClick={() => selectPasswordResetUser(user)}>
+                                <div className="cr-dd-avatar">{user.displayName.charAt(0).toUpperCase()}</div>
+                                <div>
+                                  <div className="cr-dd-name">{user.displayName}</div>
+                                  <div className="cr-dd-email">{user.mail}</div>
+                                </div>
+                              </div>
+                            ))}
+                            {!searchingUsers && userSearchQuery.trim().length >= 2 && userSearchResults.length === 0 && (
+                              <div style={{ padding: '14px 18px', color: userSearchError ? '#991b1b' : '#64748b', fontSize: '13px' }}>
+                                {userSearchError || 'No matching users found.'}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                        {pwTargetUser && (
+                          <div className="cr-selected-user">
+                            <div className="cr-selected-label">✓ Selected user</div>
+                            <div style={{ fontWeight: '600', color: '#0f172a' }}>{pwTargetUser.name}</div>
+                            <div style={{ fontSize: '13px', color: '#64748b' }}>{pwTargetUser.mail}</div>
+                          </div>
+                        )}
                       </div>
                     )}
 
-                    {(pwOnBehalf === 'Self' || (pwOnBehalf === 'Other' && verifyStatus === 'verified')) && (
+                    {(pwOnBehalf === 'Self' || (pwOnBehalf === 'Other' && pwTargetUser)) && (
                       <div style={{ marginTop: '16px' }}>
                         <label className="cr-form-label">
                           Delivery email <span className="required">*</span>

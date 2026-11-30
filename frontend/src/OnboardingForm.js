@@ -48,6 +48,9 @@ function OnboardingForm() {
   const [toast, setToast] = useState({ open: false, message: '', type: 'success' });
   const [nextRequestNumber, setNextRequestNumber] = useState('HRQ-0001');
   const [verificationStatus, setVerificationStatus] = useState('idle');
+  const verificationAttemptRef = useRef(0);
+  const [showValidationErrors, setShowValidationErrors] = useState(false);
+  const [submissionConfirmation, setSubmissionConfirmation] = useState(null);
 
   useEffect(() => {
     fetchNextRequestNumber();
@@ -72,15 +75,6 @@ function OnboardingForm() {
       setNextRequestNumber(`HRQ-${Date.now().toString().slice(-4)}`);
     }
   };
-
-  useEffect(() => {
-    if (formData.firstName && formData.lastName) {
-      const firstName = formData.firstName.charAt(0).toUpperCase() + formData.firstName.slice(1).toLowerCase();
-      const lastNameInitial = formData.lastName.charAt(0).toUpperCase();
-      const prefix = firstName + lastNameInitial;
-      setFormData(prev => ({ ...prev, emailPrefix: prefix }));
-    }
-  }, [formData.firstName, formData.lastName]);
 
   useEffect(() => {
     const handler = (e) => {
@@ -158,15 +152,21 @@ function OnboardingForm() {
 
   const handleInputChange = (e) => {
     const { name, value } = e.target;
-    
-    if (name === 'emailPrefix' && verificationStatus === 'available') {
+
+    if (name === 'firstName' || name === 'lastName' || name === 'emailPrefix') {
+      verificationAttemptRef.current += 1;
       setVerificationStatus('idle');
     }
-    
-    setFormData(prev => ({
-      ...prev,
-      [name]: value
-    }));
+
+    setFormData(prev => {
+      const updated = { ...prev, [name]: value };
+      if ((name === 'firstName' || name === 'lastName') && updated.firstName && updated.lastName) {
+        const firstName = updated.firstName.charAt(0).toUpperCase() + updated.firstName.slice(1).toLowerCase();
+        const lastNameInitial = updated.lastName.charAt(0).toUpperCase();
+        updated.emailPrefix = firstName + lastNameInitial;
+      }
+      return updated;
+    });
   };
 
   const handleContactInfoChange = (e) => {
@@ -235,6 +235,7 @@ function OnboardingForm() {
       return;
     }
 
+    const verificationAttempt = ++verificationAttemptRef.current;
     const email = `${formData.emailPrefix}@${COMPANY_DOMAIN}`;
     setVerificationStatus('verifying');
     
@@ -255,11 +256,15 @@ function OnboardingForm() {
       );
       
       if (res.data) {
+        if (verificationAttempt !== verificationAttemptRef.current) return;
         setVerificationStatus('exists');
         showToast(`❌ ${email} already exists in Azure AD`, 'error');
-        setTimeout(() => setVerificationStatus('idle'), 3000);
+        setTimeout(() => {
+          if (verificationAttempt === verificationAttemptRef.current) setVerificationStatus('idle');
+        }, 3000);
       }
     } catch (err) {
+      if (verificationAttempt !== verificationAttemptRef.current) return;
       if (err.response?.status === 404) {
         setVerificationStatus('available');
         showToast(`✅ ${email} is available`, 'success');
@@ -268,7 +273,9 @@ function OnboardingForm() {
         setVerificationStatus('error');
         const errorMsg = err.response?.data?.error?.message || err.message || 'Unknown error';
         showToast(`❌ Error: ${errorMsg}`, 'error');
-        setTimeout(() => setVerificationStatus('idle'), 4000);
+        setTimeout(() => {
+          if (verificationAttempt === verificationAttemptRef.current) setVerificationStatus('idle');
+        }, 4000);
       }
     }
   };
@@ -311,17 +318,34 @@ function OnboardingForm() {
     return {};
   };
 
+  const getRequiredFieldClass = (value) =>
+    showValidationErrors && !value.trim() ? ' onb-field-missing' : '';
+
   const handleSubmit = async () => {
-    // Validation
-    if (!formData.employeeId || !formData.firstName || !formData.lastName || 
-        !formData.emailPrefix || !formData.jobTitle || !formData.department || 
-        !formData.employeeType || !formData.gender || !formData.otherEmail ||
-        !formData.contactInfo.street || !formData.contactInfo.city || !formData.contactInfo.state) {
+    setShowValidationErrors(true);
+
+    const requiredValues = [
+      formData.employeeId,
+      formData.firstName,
+      formData.lastName,
+      formData.emailPrefix,
+      formData.jobTitle,
+      formData.department,
+      formData.employeeType,
+      formData.gender,
+      formData.otherEmail,
+      formData.phoneNumber,
+      formData.contactInfo.street,
+      formData.contactInfo.city,
+      formData.contactInfo.state,
+      formData.reportingTo.id,
+    ];
+    if (requiredValues.some(value => !value.trim())) {
       showToast('Please fill in all required fields', 'error');
       return;
     }
 
-    if (formData.workLocation === 'office' && !formData.officeLocation) {
+    if (formData.workLocation === 'office' && !formData.officeLocation.trim()) {
       showToast('Please enter the office location', 'error');
       return;
     }
@@ -350,29 +374,11 @@ function OnboardingForm() {
         status: 'pending_approval',
         timestamp: new Date().toISOString(),
       };
-      alert('🔍 Sending payload:\n' + JSON.stringify({
-      employeeType: payload.employeeType,
-      officeLocation: payload.officeLocation,
-      street: payload.contactInfo?.street,
-      city: payload.contactInfo?.city,
-      state: payload.contactInfo?.state,
-    }, null, 2));
-
-      console.log('🔍 [ONBOARDING FORM] Sending payload:', JSON.stringify(payload, null, 2));
-
       const res = await axios.post(`${BACKEND}/api/onboarding/submit`, payload);
-      
-      showToast(`Onboarding request ${res.data.requestNumber} submitted for approval!`, 'success');
-      
-      // ✅ Redirect to the newly created onboarding details page
-      const requestId = res?.data?.requestId || res?.data?._id;
-      setTimeout(() => {
-        if (requestId) {
-          navigate(`/hr-request/${requestId}`);
-        } else {
-          navigate('/hr-request');
-        }
-      }, 1500); // Give user time to see the success toast
+      setSubmissionConfirmation({
+        requestNumber: res.data?.requestNumber,
+        requestId: res.data?.requestId || res.data?._id,
+      });
       
     } catch (err) {
       const errorMsg = err?.response?.data?.message || 'Failed to submit request';
@@ -380,7 +386,7 @@ function OnboardingForm() {
       console.error('Submit error:', err?.response?.data || err.message);
       setSubmitting(false); // Only reset submitting on error
     }
-    // Note: Don't reset submitting here - the redirect will unmount the component
+    // Keep the submitted state until the user continues from the confirmation modal.
   };
 
   const generatePassword = () => {
@@ -411,6 +417,7 @@ function OnboardingForm() {
       creationType: 'Through Support Portal',
     });
     setVerificationStatus('idle');
+    setShowValidationErrors(false);
     setReportingToSearchQuery('');
     setReportingToResults([]);
   };
@@ -576,6 +583,11 @@ function OnboardingForm() {
       outline: none;
       border-color: var(--navy);
       box-shadow: 0 0 0 4px rgba(0,32,96,0.08);
+    }
+    .onb-field-missing {
+      border-color: var(--red) !important;
+      background: rgba(239,68,68,0.04);
+      box-shadow: 0 0 0 3px rgba(239,68,68,0.12);
     }
     .onb-form-textarea {
       resize: vertical;
@@ -746,6 +758,48 @@ function OnboardingForm() {
       background: var(--red); color: white;
     }
 
+    .onb-confirm-overlay {
+      position: fixed; inset: 0; z-index: 11000;
+      display: flex; align-items: center; justify-content: center;
+      padding: 24px;
+      background: rgba(15,23,42,0.55);
+      backdrop-filter: blur(4px);
+      animation: fadeUp 0.2s ease-out;
+    }
+    .onb-confirm-modal {
+      width: 100%; max-width: 460px;
+      padding: 36px;
+      border-radius: 20px;
+      background: var(--white);
+      box-shadow: 0 24px 64px rgba(15,23,42,0.24);
+      text-align: center;
+      font-family: 'Lato', sans-serif;
+    }
+    .onb-confirm-icon {
+      display: flex; align-items: center; justify-content: center;
+      width: 64px; height: 64px; margin: 0 auto 20px;
+      border-radius: 50%;
+      background: rgba(16,185,129,0.12);
+      color: #059669; font-size: 32px; font-weight: 700;
+    }
+    .onb-confirm-title {
+      color: var(--navy);
+      font: 700 22px 'Sora', sans-serif;
+      margin-bottom: 10px;
+    }
+    .onb-confirm-message {
+      color: var(--muted); font-size: 15px; line-height: 1.6;
+      margin-bottom: 24px;
+    }
+    .onb-confirm-button {
+      width: 100%; padding: 14px 20px;
+      border: 0; border-radius: 12px;
+      background: var(--navy); color: var(--white);
+      font: 700 14px 'Sora', sans-serif;
+      cursor: pointer;
+    }
+    .onb-confirm-button:hover { background: var(--navy2); }
+
     @media (max-width: 768px) {
       .onb-form-row { grid-template-columns: 1fr; }
       .onb-form-row-3 { grid-template-columns: 1fr; }
@@ -758,11 +812,7 @@ function OnboardingForm() {
     }
   `;
 
-  const isSubmitDisabled = submitting || 
-    verificationStatus !== 'available' || 
-    selectedGroups.length === 0 ||
-    loadingSettings ||
-    loadingEmployeeTypes;
+  const isSubmitDisabled = submitting || loadingSettings || loadingEmployeeTypes;
 
   return (
     <div className="onb-page">
@@ -801,7 +851,7 @@ function OnboardingForm() {
                   Employee ID <span className="required">*</span>
                 </label>
                 <input
-                  className="onb-form-input"
+                  className={`onb-form-input${getRequiredFieldClass(formData.employeeId)}`}
                   name="employeeId"
                   value={formData.employeeId}
                   onChange={handleInputChange}
@@ -813,7 +863,7 @@ function OnboardingForm() {
                   First Name <span className="required">*</span>
                 </label>
                 <input
-                  className="onb-form-input"
+                  className={`onb-form-input${getRequiredFieldClass(formData.firstName)}`}
                   name="firstName"
                   value={formData.firstName}
                   onChange={handleInputChange}
@@ -829,7 +879,7 @@ function OnboardingForm() {
                   Last Name <span className="required">*</span>
                 </label>
                 <input
-                  className="onb-form-input"
+                  className={`onb-form-input${getRequiredFieldClass(formData.lastName)}`}
                   name="lastName"
                   value={formData.lastName}
                   onChange={handleInputChange}
@@ -842,7 +892,7 @@ function OnboardingForm() {
                 </label>
                 <div style={{ display: 'flex', gap: '10px' }}>
                   <input
-                    className="onb-form-input"
+                    className={`onb-form-input${getRequiredFieldClass(formData.emailPrefix)}`}
                     name="emailPrefix"
                     value={formData.emailPrefix}
                     onChange={handleInputChange}
@@ -875,7 +925,7 @@ function OnboardingForm() {
                   Job Title <span className="required">*</span>
                 </label>
                 <input
-                  className="onb-form-input"
+                  className={`onb-form-input${getRequiredFieldClass(formData.jobTitle)}`}
                   name="jobTitle"
                   value={formData.jobTitle}
                   onChange={handleInputChange}
@@ -887,7 +937,7 @@ function OnboardingForm() {
                   Department <span className="required">*</span>
                 </label>
                 <select
-                  className="onb-form-select"
+                  className={`onb-form-select${getRequiredFieldClass(formData.department)}`}
                   name="department"
                   value={formData.department}
                   onChange={handleInputChange}
@@ -907,7 +957,7 @@ function OnboardingForm() {
                   Employee Type <span className="required">*</span>
                 </label>
                 <select
-                  className="onb-form-select"
+                  className={`onb-form-select${getRequiredFieldClass(formData.employeeType)}`}
                   name="employeeType"
                   value={formData.employeeType}
                   onChange={handleInputChange}
@@ -930,7 +980,7 @@ function OnboardingForm() {
                   Gender <span className="required">*</span>
                 </label>
                 <select
-                  className="onb-form-select"
+                  className={`onb-form-select${getRequiredFieldClass(formData.gender)}`}
                   name="gender"
                   value={formData.gender}
                   onChange={handleInputChange}
@@ -991,7 +1041,7 @@ function OnboardingForm() {
                   Office Location {formData.workLocation === 'office' && <span className="required">*</span>}
                 </label>
                 <input
-                  className="onb-form-input"
+                  className={`onb-form-input${formData.workLocation === 'office' ? getRequiredFieldClass(formData.officeLocation) : ''}`}
                   name="officeLocation"
                   value={formData.officeLocation}
                   onChange={handleInputChange}
@@ -1007,7 +1057,7 @@ function OnboardingForm() {
                   Other Email (Personal) <span className="required">*</span>
                 </label>
                 <input
-                  className="onb-form-input"
+                  className={`onb-form-input${getRequiredFieldClass(formData.otherEmail)}`}
                   type="email"
                   name="otherEmail"
                   value={formData.otherEmail}
@@ -1022,7 +1072,7 @@ function OnboardingForm() {
                   Phone Number <span className="required">*</span>
                 </label>
                 <input
-                  className="onb-form-input"
+                  className={`onb-form-input${getRequiredFieldClass(formData.phoneNumber)}`}
                   name="phoneNumber"
                   value={formData.phoneNumber}
                   onChange={handleInputChange}
@@ -1038,7 +1088,7 @@ function OnboardingForm() {
                   Street <span className="required">*</span>
                 </label>
                 <input
-                  className="onb-form-input"
+                  className={`onb-form-input${getRequiredFieldClass(formData.contactInfo.street)}`}
                   name="street"
                   value={formData.contactInfo.street}
                   onChange={handleContactInfoChange}
@@ -1050,7 +1100,7 @@ function OnboardingForm() {
                   City <span className="required">*</span>
                 </label>
                 <input
-                  className="onb-form-input"
+                  className={`onb-form-input${getRequiredFieldClass(formData.contactInfo.city)}`}
                   name="city"
                   value={formData.contactInfo.city}
                   onChange={handleContactInfoChange}
@@ -1062,7 +1112,7 @@ function OnboardingForm() {
                   State <span className="required">*</span>
                 </label>
                 <input
-                  className="onb-form-input"
+                  className={`onb-form-input${getRequiredFieldClass(formData.contactInfo.state)}`}
                   name="state"
                   value={formData.contactInfo.state}
                   onChange={handleContactInfoChange}
@@ -1094,7 +1144,7 @@ function OnboardingForm() {
               <div style={{ position: 'relative' }}>
                 <input
                   ref={reportingToInputRef}
-                  className="onb-form-input"
+                  className={`onb-form-input${getRequiredFieldClass(formData.reportingTo.id)}`}
                   placeholder="Search by name or email..."
                   value={formData.reportingTo.name ? `${formData.reportingTo.name} (${formData.reportingTo.email})` : reportingToSearchQuery}
                   onChange={e => {
@@ -1153,6 +1203,35 @@ function OnboardingForm() {
       {toast.open && (
         <div className={`onb-toast ${toast.type === 'success' ? 'onb-toast-success' : 'onb-toast-error'}`}>
           {toast.type === 'success' ? '✓' : '✕'} {toast.message}
+        </div>
+      )}
+      {submissionConfirmation && (
+        <div className="onb-confirm-overlay">
+          <div
+            className="onb-confirm-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="onb-confirm-title"
+            aria-describedby="onb-confirm-message"
+          >
+            <div className="onb-confirm-icon" aria-hidden="true">✓</div>
+            <h2 className="onb-confirm-title" id="onb-confirm-title">Request submitted!</h2>
+            <p className="onb-confirm-message" id="onb-confirm-message">
+              Your request has been submitted successfully
+              {submissionConfirmation.requestNumber ? ` as ${submissionConfirmation.requestNumber}` : ''}.
+            </p>
+            <button
+              className="onb-confirm-button"
+              autoFocus
+              onClick={() => navigate(
+                submissionConfirmation.requestId
+                  ? `/hr-request/${submissionConfirmation.requestId}`
+                  : '/hr-request'
+              )}
+            >
+              View request
+            </button>
+          </div>
         </div>
       )}
     </div>
