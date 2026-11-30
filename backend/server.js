@@ -2667,16 +2667,22 @@ app.post("/api/requests", async (req, res) => {
       };
     }
 
-    // ✅ CHECK IF REQUESTER IS AN ADMIN (from Azure AD Helpdesk_Admin group)
-    const isAdmin = await checkIfUserIsAdmin(raisedBy.mail);
-    
     // ✅ Check if this is a password reset or admin access request
     const isPasswordReset = service?.name?.toLowerCase().includes("password reset");
     const isAdminAccess = service?.name?.toLowerCase().includes("admin access") || 
                           service?.name?.toLowerCase().includes("device admin");
-    
-    // ✅ AUTO-APPROVE if admin and (password reset OR admin access)
-    const isAutoApproved = isAdmin && (isPasswordReset || isAdminAccess);
+
+    // Password reset follows the Helpdesk Admin role; device admin access uses
+    // the separate device-admin group.
+    const isHelpdeskAdmin = isPasswordReset
+      ? await checkIfUserIsHelpdeskAdmin(raisedBy.mail)
+      : false;
+    const isDeviceAdmin = isAdminAccess
+      ? await checkIfUserIsAdmin(raisedBy.mail)
+      : false;
+
+    const isAutoApproved = (isPasswordReset && isHelpdeskAdmin) ||
+      (isAdminAccess && isDeviceAdmin);
 
     // Determine initial status
     let initialStatus = "open";
