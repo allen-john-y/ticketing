@@ -35,6 +35,7 @@ import CreateAssetRegistry from './SettingsPages/CreateAssetRegistry';
 import AssetSettings from './SettingsPages/AssetSettings';
 // ✅ Import LicenseRegistry
 import LicenseRegistry from './LicenseRegistry';
+import ManagerAssignments from './ManagerAssignments';
 import logo from './sandeza.jpg';
 
 const HELP_DESK_GROUP_ID = process.env.REACT_APP_HELP_DESK_GROUP_ID;
@@ -216,6 +217,21 @@ function LeftNav({ isAdmin, hasHrAccess, hasAssetAccess, hasLicenseAccess, onExp
       ),
       color: '#10b981',
       activeColor: 'rgba(16,185,129,0.15)',
+    }] : []),
+    ...(isAdmin ? [{
+      id: 'manager-assignments',
+      label: 'Manager Assignments',
+      path: '/manager-assignments',
+      icon: (
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <circle cx="9" cy="7" r="4"/>
+          <path d="M3 21v-2a6 6 0 0 1 12 0v2"/>
+          <path d="M16 3.5a4 4 0 0 1 0 7.5"/>
+          <path d="M21 21v-2a6 6 0 0 0-4-5.65"/>
+        </svg>
+      ),
+      color: '#a78bfa',
+      activeColor: 'rgba(167,139,250,0.15)',
     }] : []),
     ...(isAdmin ? [{
       id: 'settings',
@@ -2144,6 +2160,7 @@ function Header({ logout }) {
                 {isAdmin && <Route path="/settings/asset-registry/add" element={<CreateAssetRegistry />} />}
                 {/* ✅ NEW: License Registry Route */}
                 <Route path="/license-registry" element={<LicenseRegistry />} />
+                {isAdmin && <Route path="/manager-assignments" element={<ManagerAssignments />} />}
               </Routes>
             </div>
           </div>
