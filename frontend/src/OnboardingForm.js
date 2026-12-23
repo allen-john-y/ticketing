@@ -5,7 +5,7 @@ import { useMsal } from '@azure/msal-react';
 import axios from 'axios';
 
 const BACKEND = process.env.REACT_APP_BACKEND_URL;
-const COMPANY_DOMAIN = process.env.REACT_APP_COMPANY_DOMAIN || 'yourcompany.com';
+const COMPANY_DOMAIN = process.env.REACT_APP_COMPANY_DOMAIN || 'sandeza-inc.com';
 
 function OnboardingForm() {
   const navigate = useNavigate(); // ✅ ADDED

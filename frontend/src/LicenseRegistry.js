@@ -703,6 +703,38 @@ const STYLE_SHEET = `
 
   .lic-panel-body { padding: 20px 24px; flex: 1; overflow-y: auto; }
 
+  .lic-panel-member-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 16px;
+  }
+
+  .lic-member-filter-input {
+    flex: 1;
+    min-width: 0;
+    box-sizing: border-box;
+    padding: 10px 14px;
+    border: 1.5px solid #e2e8f0;
+    border-radius: 10px;
+    font: 13px 'Inter', sans-serif;
+    outline: none;
+  }
+
+  .lic-member-filter-input:focus {
+    border-color: #002060;
+    box-shadow: 0 0 0 3px rgba(0,32,96,0.08);
+  }
+
+  .lic-panel-member-toolbar .lic-add-btn { flex-shrink: 0; }
+
+  .lic-member-empty {
+    padding: 20px 12px;
+    color: #94a3b8;
+    text-align: center;
+    font-size: 13px;
+  }
+
   .lic-warning-box {
     background: #fef3c7;
     border: 1px solid #fde68a;
@@ -772,6 +804,11 @@ const STYLE_SHEET = `
 
   .lic-row-action-btn:hover { background: #fef2f2; border-color: #fca5a5; }
   .lic-row-action-btn:disabled { opacity: 0.6; cursor: not-allowed; }
+
+  @media (max-width: 480px) {
+    .lic-panel-member-toolbar { align-items: stretch; flex-direction: column; }
+    .lic-panel-member-toolbar .lic-add-btn { justify-content: center; }
+  }
 
   /* Send Report modal */
   .lic-report-modal { max-width: 620px; max-height: 85vh; display: flex; flex-direction: column; }
@@ -1496,6 +1533,8 @@ function SendReportModal({ isOpen, onClose, licenses, onSend, sending }) {
 function LicenseDetailPanel({ license, adminEmail, onClose, onLicensesChanged }) {
   const [users, setUsers] = useState([]);
   const [groupName, setGroupName] = useState(license.groupName);
+  const [memberSearch, setMemberSearch] = useState('');
+  const [showAddUserSearch, setShowAddUserSearch] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [addingId, setAddingId] = useState(null);
@@ -1543,6 +1582,7 @@ function LicenseDetailPanel({ license, adminEmail, onClose, onLicensesChanged })
       }
       setToast({ message: `✅ ${user.displayName} was added to ${license.displayName}`, type: 'success' });
       await loadUsers();
+      setShowAddUserSearch(false);
       onLicensesChanged && onLicensesChanged();
     } catch (err) {
       console.error('Assign failed:', err);
@@ -1577,6 +1617,12 @@ function LicenseDetailPanel({ license, adminEmail, onClose, onLicensesChanged })
   };
 
   const existingUserIds = new Set(users.map((u) => u.id));
+  const searchTerm = memberSearch.trim().toLowerCase();
+  const filteredUsers = users.filter((user) => (
+    !searchTerm ||
+    (user.displayName || '').toLowerCase().includes(searchTerm) ||
+    (user.mail || '').toLowerCase().includes(searchTerm)
+  ));
 
   return (
     <>
@@ -1602,7 +1648,28 @@ function LicenseDetailPanel({ license, adminEmail, onClose, onLicensesChanged })
               </div>
             ) : (
               <>
-                <AddUserBox onAddClick={(user) => setShowAddConfirm(user)} existingUserIds={existingUserIds} />
+                <div className="lic-panel-member-toolbar">
+                  <input
+                    className="lic-member-filter-input"
+                    type="search"
+                    aria-label="Search members in this group"
+                    placeholder="Search current group members..."
+                    value={memberSearch}
+                    onChange={(event) => setMemberSearch(event.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="lic-add-btn"
+                    aria-expanded={showAddUserSearch}
+                    onClick={() => setShowAddUserSearch((open) => !open)}
+                  >
+                    {showAddUserSearch ? 'Close search' : 'Add user'}
+                  </button>
+                </div>
+
+                {showAddUserSearch && (
+                  <AddUserBox onAddClick={(user) => setShowAddConfirm(user)} existingUserIds={existingUserIds} />
+                )}
 
                 {loading && (
                   <div className="lic-state">
@@ -1615,12 +1682,16 @@ function LicenseDetailPanel({ license, adminEmail, onClose, onLicensesChanged })
                 {!loading && !error && users.length === 0 && (
                   <div className="lic-state">
                     <div className="lic-state-icon" style={{ fontSize: '40px' }}>👤</div>
-                    <div style={{ fontSize: '14px' }}>No one is assigned this license yet.</div>
-                    <div style={{ fontSize: '12px', marginTop: '4px' }}>Search above to add users.</div>
+                    <div style={{ fontSize: '14px' }}>No members are in this group yet.</div>
+                    <div style={{ fontSize: '12px', marginTop: '4px' }}>Choose Add user to search Azure AD.</div>
                   </div>
                 )}
 
-                {!loading && !error && users.map((u) => (
+                {!loading && !error && users.length > 0 && filteredUsers.length === 0 && (
+                  <div className="lic-member-empty">No group members match that search.</div>
+                )}
+
+                {!loading && !error && filteredUsers.map((u) => (
                   <div key={u.id} className="lic-user-row">
                     <div className="lic-user-avatar">{initialsOf(u.displayName, u.mail)}</div>
                     <div style={{ minWidth: 0, flex: 1 }}>

@@ -1018,7 +1018,7 @@ function OnboardingFormDetails() {
     : [{ action: 'created', by: request.createdByName, at: request.createdAt }];
 
   const personalEmail = request.otherEmail || request.personalEmail || '—';
-  const workEmail = request.userPrincipalName || `${request.emailPrefix}@${process.env.REACT_APP_COMPANY_DOMAIN || 'company.com'}`;
+  const workEmail = request.userPrincipalName || `${request.emailPrefix}@${process.env.REACT_APP_COMPANY_DOMAIN || 'sandeza-inc.com'}`;
   const reportingName = request.reportingTo?.name || request.onboarding?.reportingTo?.name || '—';
   const reportingEmail = request.reportingTo?.email || request.onboarding?.reportingTo?.email;
 

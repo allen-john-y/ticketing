@@ -1656,7 +1656,7 @@ function HrRequest() {
                           const status = getStatusBadge(req.status);
                           const service = getServiceBadge(req);
                           const email = req.userPrincipalName || req.targetUser?.email || req.otherEmail || 
-                            `${req.emailPrefix}@${process.env.REACT_APP_COMPANY_DOMAIN || 'company.com'}`;
+                            `${req.emailPrefix}@${process.env.REACT_APP_COMPANY_DOMAIN || 'sandeza-inc.com'}`;
                           const employeeName = req.targetUser?.name || `${req.firstName || ''} ${req.lastName || ''}`.trim() || '—';
                           
                           const isOffboarding = req._type === 'offboarding' || req.targetUser || req.actionType;

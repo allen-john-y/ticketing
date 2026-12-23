@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { InteractionRequiredAuthError } from '@azure/msal-browser';
 import { useMsal } from '@azure/msal-react';
 
@@ -9,6 +9,19 @@ const MANAGER_FIELDS = 'id,displayName,mail,userPrincipalName';
 
 function getUserAddress(user) {
   return user.mail || user.userPrincipalName || '';
+}
+
+function hasAssignedManager(user) {
+  const manager = user?.manager;
+  return Boolean(manager && (manager.id || manager.displayName || getUserAddress(manager)));
+}
+
+function getManagerKey(manager) {
+  return manager?.id || manager?.userPrincipalName || manager?.mail || manager?.displayName || '';
+}
+
+function getManagerLabel(manager) {
+  return manager?.displayName || getUserAddress(manager) || 'Unnamed manager';
 }
 
 function getUserInitials(name) {
@@ -87,6 +100,9 @@ function ManagerAssignments() {
   const { instance, accounts } = useMsal();
   const [users, setUsers] = useState([]);
   const [directoryQuery, setDirectoryQuery] = useState('');
+  const [departmentFilter, setDepartmentFilter] = useState('');
+  const [managerAssignmentFilter, setManagerAssignmentFilter] = useState('all');
+  const [managerNameFilter, setManagerNameFilter] = useState('');
   const [nextPage, setNextPage] = useState('');
   const [loadingUsers, setLoadingUsers] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -120,6 +136,38 @@ function ManagerAssignments() {
   const availableReporteeResults = reporteeResults.filter(user => (
     !selectedReporteeIds.has(user.id) && user.id !== selectedManager?.id
   ));
+  const filterOptions = useMemo(() => {
+    const hasNoDepartment = users.some(user => !user.department?.trim());
+    const departments = Array.from(new Set(
+      users.map(user => user.department?.trim()).filter(Boolean)
+    )).sort((left, right) => left.localeCompare(right, undefined, { sensitivity: 'base' }));
+    const managers = Array.from(new Map(
+      users
+        .filter(hasAssignedManager)
+        .map(user => {
+          const value = getManagerKey(user.manager);
+          return [value, { value, label: getManagerLabel(user.manager) }];
+        })
+        .filter(([value]) => Boolean(value))
+    ).values()).sort((left, right) => left.label.localeCompare(right.label, undefined, { sensitivity: 'base' }));
+
+    return { departments, managers, hasNoDepartment };
+  }, [users]);
+  const visibleUsers = useMemo(() => users.filter(user => {
+    const department = user.department?.trim() || '';
+    const assigned = hasAssignedManager(user);
+    const assignmentMatches = managerAssignmentFilter === 'all'
+      || (managerAssignmentFilter === 'assigned' && assigned)
+      || (managerAssignmentFilter === 'unassigned' && !assigned);
+    return (
+      (!departmentFilter || (departmentFilter === '__no_department__' ? !department : department === departmentFilter))
+      && assignmentMatches
+      && (!managerNameFilter || (assigned && getManagerKey(user.manager) === managerNameFilter))
+    );
+  }), [users, departmentFilter, managerAssignmentFilter, managerNameFilter]);
+  const hasActiveTableFilters = Boolean(
+    departmentFilter || managerAssignmentFilter !== 'all' || managerNameFilter
+  );
 
   const getAccessToken = useCallback(async (allowInteraction = true) => {
     const account = accounts?.[0];
@@ -362,7 +410,7 @@ function ManagerAssignments() {
 
   const openManagerModal = (employee) => {
     setSelectedEmployee(employee);
-    setCurrentManager(employee.manager || null);
+    setCurrentManager(hasAssignedManager(employee) ? employee.manager : null);
     setSelectedManager(null);
     setManagerQuery('');
     setManagerResults([]);
@@ -585,6 +633,11 @@ function ManagerAssignments() {
     .ma-search { display: flex; gap: 10px; margin-bottom: 16px; }
     .ma-search input, .ma-modal-search input, .ma-bulk-search input { min-width: 0; flex: 1; padding: 10px 13px; border: 1px solid #cbd5e1; border-radius: 9px; font: inherit; outline: none; }
     .ma-search input:focus, .ma-modal-search input:focus, .ma-bulk-search input:focus { border-color: #2563eb; box-shadow: 0 0 0 3px rgba(37,99,235,.12); }
+    .ma-filters { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) auto; align-items: end; gap: 12px; margin-bottom: 16px; }
+    .ma-filter-field { display: grid; gap: 6px; color: #475569; font-size: 12px; font-weight: 600; }
+    .ma-filter-field select { width: 100%; min-width: 0; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 9px; background: white; color: #0f172a; font: inherit; }
+    .ma-filter-field select:focus { border-color: #2563eb; outline: 2px solid rgba(37,99,235,.12); }
+    .ma-filter-reset { height: 40px; white-space: nowrap; }
     .ma-button { border: 0; border-radius: 9px; padding: 10px 16px; background: #002060; color: white; font: inherit; font-weight: 600; cursor: pointer; }
     .ma-button:hover:not(:disabled) { background: #003090; }
     .ma-button:disabled { opacity: .55; cursor: not-allowed; }
@@ -679,6 +732,7 @@ function ManagerAssignments() {
       .ma-page { padding: 24px 16px 40px; }
       .ma-header { flex-direction: column; }
       .ma-header-actions { width: 100%; justify-content: space-between; }
+      .ma-filters { grid-template-columns: 1fr; }
       .ma-search, .ma-modal-search { flex-direction: column; }
       .ma-current { align-items: flex-start; flex-direction: column; }
       .ma-selected-manager { align-items: stretch; flex-direction: column; }
@@ -724,6 +778,48 @@ function ManagerAssignments() {
         )}
       </div>
 
+      <div className="ma-filters" role="group" aria-label="Filter manager assignments">
+        <label className="ma-filter-field">
+          Department
+          <select value={departmentFilter} onChange={event => setDepartmentFilter(event.target.value)}>
+            <option value="">All departments</option>
+            {filterOptions.departments.map(department => (
+              <option key={department} value={department}>{department}</option>
+            ))}
+            {filterOptions.hasNoDepartment && <option value="__no_department__">No department</option>}
+          </select>
+        </label>
+        <label className="ma-filter-field">
+          Reporting manager status
+          <select value={managerAssignmentFilter} onChange={event => setManagerAssignmentFilter(event.target.value)}>
+            <option value="all">All statuses</option>
+            <option value="assigned">Assigned</option>
+            <option value="unassigned">Not assigned</option>
+          </select>
+        </label>
+        <label className="ma-filter-field">
+          Reporting manager name
+          <select value={managerNameFilter} onChange={event => setManagerNameFilter(event.target.value)}>
+            <option value="">All managers</option>
+            {filterOptions.managers.map(manager => (
+              <option key={manager.value} value={manager.value}>{manager.label}</option>
+            ))}
+          </select>
+        </label>
+        <button
+          className="ma-button ma-button-secondary ma-filter-reset"
+          type="button"
+          disabled={!hasActiveTableFilters}
+          onClick={() => {
+            setDepartmentFilter('');
+            setManagerAssignmentFilter('all');
+            setManagerNameFilter('');
+          }}
+        >
+          Reset filters
+        </button>
+      </div>
+
       {usersError && <div className="ma-message ma-error" role="alert">{usersError}</div>}
       {photoError && <div className="ma-message ma-error" role="status">{photoError}</div>}
 
@@ -738,7 +834,7 @@ function ManagerAssignments() {
             </tr>
           </thead>
           <tbody>
-            {users.map(user => (
+            {visibleUsers.map(user => (
               <tr key={user.id}>
                 <td>
                   <div className="ma-person">
@@ -755,7 +851,7 @@ function ManagerAssignments() {
                 </td>
                 <td className="ma-muted">{user.department || '—'}</td>
                 <td>
-                  {user.manager ? (
+                  {hasAssignedManager(user) ? (
                     <div className="ma-person">
                       <span className="ma-status assigned">Assigned</span>
                       <div>
@@ -784,10 +880,12 @@ function ManagerAssignments() {
                 <td className="ma-empty" colSpan="4">Loading users…</td>
               </tr>
             )}
-            {!loadingUsers && users.length === 0 && !usersError && (
+            {!loadingUsers && visibleUsers.length === 0 && !usersError && (
               <tr>
                 <td className="ma-empty" colSpan="4">
-                  {directoryQuery.trim().length === 1
+                  {users.length > 0
+                    ? 'No users match the selected filters.'
+                    : directoryQuery.trim().length === 1
                     ? 'Type one more character to filter users.'
                     : 'No users found.'}
                 </td>

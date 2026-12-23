@@ -4235,7 +4235,7 @@ app.post("/api/onboarding/submit", async (req, res) => {
     }
 
     const displayName = `${firstName} ${lastName}`;
-    const userPrincipalName = `${emailPrefix}@${process.env.TENANT_DOMAIN || 'yourcompany.com'}`;
+    const userPrincipalName = `${emailPrefix}@${process.env.TENANT_DOMAIN || 'sandeza-inc.com'}`;
 
     // Check if user already exists in Azure AD
     try {
