@@ -36,6 +36,7 @@ import AssetSettings from './SettingsPages/AssetSettings';
 // ✅ Import LicenseRegistry
 import LicenseRegistry from './LicenseRegistry';
 import ManagerAssignments from './ManagerAssignments';
+import EmailActionResult from './EmailActionResult';
 import logo from './sandeza.jpg';
 
 const HELP_DESK_GROUP_ID = process.env.REACT_APP_HELP_DESK_GROUP_ID;
@@ -2108,6 +2109,7 @@ function Header({ logout }) {
             <div className="page-content">
               <Routes>
                 <Route path="/" element={<Home />} />
+                <Route path="/email-action-result" element={<EmailActionResult />} />
                 
                 {/* Protected HR Routes */}
                 <Route 

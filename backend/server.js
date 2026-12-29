@@ -197,15 +197,46 @@ const onboardingSettingsSchema = new mongoose.Schema({
   mail: String,
 }],
 selectedGroups: [String], // Group IDs from Azure AD
+basicLaptopGroup: {
+  id: String,
+  name: String,
+  mail: String,
+},
+premiumLaptopGroup: {
+  id: String,
+  name: String,
+  mail: String,
+},
 approvalRule: { type: String, enum: ['any', 'all'], default: 'any' },
 autoAddReportingManager: { type: Boolean, default: false },
 welcomeEmailSubject: { type: String, default: 'Welcome to the Team!' },
 welcomeEmailBody: { type: String, default: '' },
+welcomeEmailCc: [{
+  id: String,
+  displayName: String,
+  mail: String,
+  name: String,
+  email: String,
+}],
 updatedBy: { id: String, name: String, email: String },
 updatedAt: { type: Date, default: Date.now },
 });
 
 const OnboardingSettings = mongoose.model('OnboardingSettings', onboardingSettingsSchema);
+
+const normalizeWelcomeEmailCc = (recipients) => (Array.isArray(recipients) ? recipients : []).map((recipient) => {
+  const email = recipient?.mail || recipient?.email || '';
+  const displayName = recipient?.displayName || recipient?.name ||
+    (email.includes('@') ? email.split('@')[0] : '');
+
+  return {
+    id: recipient?.id || '',
+    displayName,
+    mail: recipient?.mail || recipient?.email || '',
+    name: recipient?.name || displayName,
+    email: recipient?.email || recipient?.mail || '',
+  };
+});
 
 // ===================== AZURE HELPERS =====================
 
@@ -484,12 +515,32 @@ const createAzureUser = async (userData) => {
 };
 
 const generateTempPassword = () => {
-  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*';
-  let password = '';
-  for (let i = 0; i < 8; i++) {
-    password += chars.charAt(Math.floor(Math.random() * chars.length));
+  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  const lower = 'abcdefghijkmnopqrstuvwxyz';
+  const digits = '23456789';
+  const symbols = '!@#$%';
+  const all = upper + lower + digits + symbols;
+
+  const randomChar = (characters) =>
+    characters[crypto.randomInt(0, characters.length)];
+
+  const characters = [
+    randomChar(upper),
+    randomChar(lower),
+    randomChar(digits),
+    randomChar(symbols),
+  ];
+
+  while (characters.length < 8) {
+    characters.push(randomChar(all));
   }
-  return password + 'A1!'; // Ensure complexity
+
+  for (let i = characters.length - 1; i > 0; i--) {
+    const j = crypto.randomInt(0, i + 1);
+    [characters[i], characters[j]] = [characters[j], characters[i]];
+  }
+
+  return characters.join('');
 };
 
 // Add user to multiple groups
@@ -574,9 +625,26 @@ const htmlField = (label, value) => {
   return `<tr><td style="padding:6px 0; font-weight:600; color:#0f172a; width:160px;">${label}</td><td style="padding:6px 0; color:#374151;">${value || '—'}</td></tr>`;
 };
 
-const buildHtmlEmail = ({ title, subtitle, statusColor = '#0369a1', fields = [], description = '', actionLink = '', actionText = '' }) => {
+const buildHtmlEmail = ({
+  title,
+  subtitle,
+  statusColor = '#0369a1',
+  fields = [],
+  description = '',
+  actionLink = '',
+  actionText = '',
+  approveLink = '',
+  rejectLink = '',
+}) => {
   const fieldsHtml = fields.map(f => htmlField(f.label, f.value)).join("\n");
-  const actionButton = actionLink ? `
+  const actionButton = approveLink && rejectLink ? `
+    <tr>
+      <td colspan="2" style="padding-top:18px; text-align:center;">
+        <a href="${approveLink}" style="display:inline-block; background:#16a34a; color:white; padding:11px 20px; border-radius:7px; text-decoration:none; font-weight:700; margin:4px;">✓ Accept</a>
+        <a href="${rejectLink}" style="display:inline-block; background:#dc2626; color:white; padding:11px 20px; border-radius:7px; text-decoration:none; font-weight:700; margin:4px;">✕ Decline</a>
+      </td>
+    </tr>
+  ` : actionLink ? `
     <tr>
       <td colspan="2" style="padding-top:16px; text-align:center;">
         <a href="${actionLink}" style="display:inline-block; background:${statusColor}; color:white; padding:10px 18px; border-radius:8px; text-decoration:none; font-weight:700;">${actionText || 'Open Ticket'}</a>
@@ -621,6 +689,70 @@ const buildHtmlEmail = ({ title, subtitle, statusColor = '#0369a1', fields = [],
   </html>
   `;
 };
+
+const EMAIL_ACTION_SECRET = process.env.EMAIL_ACTION_SECRET || process.env.AZURE_CLIENT_SECRET || 'ticket-app-email-actions';
+
+const base64UrlEncode = (value) =>
+  Buffer.from(value).toString('base64').replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
+
+const base64UrlDecode = (value) =>
+  Buffer.from(value.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8');
+
+const createEmailActionToken = ({ requestId, actorEmail, actorName, actorId, action, expiresInMinutes = 4320 }) => {
+  const payload = {
+    requestId: String(requestId),
+    actorEmail: String(actorEmail || '').trim(),
+    actorName: String(actorName || ''),
+    actorId: String(actorId || ''),
+    action,
+    expiresAt: Date.now() + expiresInMinutes * 60 * 1000,
+  };
+  const encodedPayload = base64UrlEncode(JSON.stringify(payload));
+  const signature = crypto.createHmac('sha256', EMAIL_ACTION_SECRET).update(encodedPayload).digest('base64')
+    .replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
+  return `${encodedPayload}.${signature}`;
+};
+
+const verifyEmailActionToken = (token, expectedAction) => {
+  if (!token || typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+
+  const [encodedPayload, signature] = parts;
+  const expectedSignature = crypto.createHmac('sha256', EMAIL_ACTION_SECRET).update(encodedPayload).digest('base64')
+    .replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
+
+  let validSignature = false;
+  try {
+    validSignature = crypto.timingSafeEqual(
+      Buffer.from(signature),
+      Buffer.from(expectedSignature)
+    );
+  } catch (_) {
+    validSignature = false;
+  }
+  if (!validSignature) return null;
+
+  try {
+    const payload = JSON.parse(base64UrlDecode(encodedPayload));
+    if (payload.action !== expectedAction) return null;
+    if (!payload.expiresAt || payload.expiresAt < Date.now()) return null;
+    return payload;
+  } catch (_) {
+    return null;
+  }
+};
+
+const getEmailActionBaseUrl = () =>
+  (process.env.BACKEND_PUBLIC_URL ||
+   process.env.PROD_BACKEND_URL ||
+   `http://127.0.0.1:${process.env.PORT || 5000}`).replace(/\/$/, '');
+
+const getEmailActionInternalBaseUrl = () =>
+  `http://127.0.0.1:${process.env.PORT || 5000}`;
+
+const getFrontendBaseUrl = () =>
+  (process.env.PROD_URL || process.env.FRONTEND_PUBLIC_URL || 'http://localhost:3000').replace(/\/$/, '');
 
 // A dedicated, higher-polish template for the "Welcome to the Team" email new
 // hires receive. Distinct from buildHtmlEmail (which is the plain
@@ -901,7 +1033,7 @@ const buildLicenseReportEmail = ({ licenses = [], columns = {}, generatedBy = ''
   `;
 };
 
-const sendEmail = async (to, subject, bodyHtml, attachments = []) => {
+const sendEmail = async (to, subject, bodyHtml, attachments = [], cc = []) => {
   if (!to || (Array.isArray(to) && to.length === 0)) {
     console.log("⚠️ [MAIL] No recipients provided, skipping");
     return false;
@@ -937,11 +1069,18 @@ const sendEmail = async (to, subject, bodyHtml, attachments = []) => {
       return emails.filter(Boolean).map(addr => ({ emailAddress: { address: addr.trim() } }));
     };
 
+    const ccAddresses = (Array.isArray(cc) ? cc : [cc])
+      .filter(addr => typeof addr === "string")
+      .map(addr => addr.trim().toLowerCase())
+      .filter(addr => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(addr))
+      .filter(addr => !validAddresses.includes(addr));
+
     const mailBody = {
       message: {
         subject,
         body: { contentType: "HTML", content: bodyHtml.trim() },
         toRecipients: normalize([...new Set(validAddresses)]),
+        ...(ccAddresses.length > 0 ? { ccRecipients: normalize([...new Set(ccAddresses)]) } : {}),
         ...(Array.isArray(attachments) && attachments.length > 0 ? { attachments } : {}),
       },
       saveToSentItems: "true",
@@ -1133,7 +1272,7 @@ const getAssignmentGroupDiff = (oldGroup, newGroup) => {
 
 const resetAzurePassword = async (userIdentifier) => {
   const token = await getAccessToken();
-  const newPassword = Math.random().toString(15).slice(-10) + "A1!";
+  const newPassword = generateTempPassword();
   const res = await fetch(
     `https://graph.microsoft.com/v1.0/users/${encodeURIComponent(userIdentifier)}`,
     {
@@ -2195,6 +2334,7 @@ const requestSchema = new mongoose.Schema({
     groupsAdded: [String],
     rejectionReason: String,
     gender: String,
+    laptopAssetType: { type: String, enum: ['Sandeza Laptop', 'Client-Side Laptop', 'Own Laptop', ''], default: '' },
     reportingTo: {
       id: String,
       name: String,
@@ -2899,17 +3039,79 @@ app.post("/api/requests", async (req, res) => {
           fields.push({ label: "Auto-Approved By", value: raisedBy?.name || raisedBy?.mail });
         }
 
-        const html = buildHtmlEmail({
-          title,
-          subtitle,
-          statusColor: isAutoApproved ? "#16a34a" : (isPasswordReset ? "#d97706" : (isAdminAccess ? "#7c3aed" : "#0369a1")),
-          fields,
-          description: description || "No description provided",
-          actionLink: `${prodUrl}/requests/${request._id}`,
-          actionText: "View Request",
-        });
+        const canApproveFromEmail = !isAutoApproved && (isPasswordReset || isAdminAccess);
 
-        await sendEmail(allRecipients, `${title}`, html);
+        if (canApproveFromEmail) {
+          const approverRecipients = [];
+          if (request.assignedMember?.memberEmail) {
+            approverRecipients.push({
+              email: request.assignedMember.memberEmail,
+              name: request.assignedMember.memberName || request.assignedMember.memberEmail,
+              id: request.assignedMember.memberId || '',
+            });
+          }
+          for (const member of (request.assignmentGroup?.members || [])) {
+            const memberEmail = member.email || member.mail;
+            if (memberEmail && !approverRecipients.some(a => a.email.toLowerCase() === memberEmail.toLowerCase())) {
+              approverRecipients.push({
+                email: memberEmail,
+                name: member.name || member.displayName || memberEmail,
+                id: member.id || '',
+              });
+            }
+          }
+
+          for (const approver of approverRecipients) {
+            const recipientEmail = approver.email;
+            const approveToken = createEmailActionToken({
+              requestId: request._id,
+              actorEmail: recipientEmail,
+              actorName: approver.name,
+              actorId: approver.id,
+              action: 'approve',
+            });
+            const rejectToken = createEmailActionToken({
+              requestId: request._id,
+              actorEmail: recipientEmail,
+              actorName: approver.name,
+              actorId: approver.id,
+              action: 'reject',
+            });
+            const html = buildHtmlEmail({
+              title,
+              subtitle,
+              statusColor: isPasswordReset ? "#d97706" : "#7c3aed",
+              fields,
+              description: description || "No description provided",
+              approveLink: `${getEmailActionBaseUrl()}/api/email-action/requests/${request._id}/approve/${approveToken}`,
+              rejectLink: `${getEmailActionBaseUrl()}/api/email-action/requests/${request._id}/reject/${rejectToken}`,
+            });
+            await sendEmail(recipientEmail, `${title}`, html);
+          }
+          if (approverRecipients.length === 0) {
+            const html = buildHtmlEmail({
+              title,
+              subtitle,
+              statusColor: isPasswordReset ? "#d97706" : "#7c3aed",
+              fields,
+              description: description || "No description provided",
+              actionLink: `${prodUrl}/requests/${request._id}`,
+              actionText: "View Request",
+            });
+            await sendEmail(allRecipients, `${title}`, html);
+          }
+        } else {
+          const html = buildHtmlEmail({
+            title,
+            subtitle,
+            statusColor: isAutoApproved ? "#16a34a" : "#0369a1",
+            fields,
+            description: description || "No description provided",
+            actionLink: `${prodUrl}/requests/${request._id}`,
+            actionText: "View Request",
+          });
+          await sendEmail(allRecipients, `${title}`, html);
+        }
         console.log(`✅ [REQUEST] CREATE notifications sent to ${allRecipients.length} recipients`);
       } catch (mailErr) {
         console.error("❌ [REQUEST] CREATE notification error:", mailErr.message);
@@ -3301,6 +3503,15 @@ app.post("/api/requests/:id/approve", async (req, res) => {
 
     const request = await Request.findById(req.params.id);
     if (!request) return res.status(404).json({ message: "Request not found" });
+
+    if (request.status === 'resolved' || request.status === 'closed') {
+      return res.status(200).json({
+        success: true,
+        alreadyProcessed: true,
+        message: 'This request has already been approved',
+        requestNumber: request.requestNumber,
+      });
+    }
 
     const isPasswordReset = request.service?.name?.toLowerCase().includes("password reset");
     const isAdminAccess = request.service?.name?.toLowerCase().includes("admin access") ||
@@ -4029,9 +4240,12 @@ app.get('/api/onboarding/settings', async (req, res) => {
       settings = new OnboardingSettings({
         approvers: [],
         selectedGroups: [],
+        basicLaptopGroup: null,
+        premiumLaptopGroup: null,
         approvalRule: 'any',
         autoAddReportingManager: false,
         welcomeEmailSubject: 'Welcome to the Team!',
+        welcomeEmailCc: [],
         welcomeEmailBody: `Dear {firstName},
 
 We're so glad you're joining us! Your Sandeza account is all set up and ready to go — everything you need to get started is right below.
@@ -4042,6 +4256,20 @@ Best regards,
 IT Team`,
       });
       await settings.save();
+    }
+    if (settings.welcomeEmailCc?.length) {
+      const normalizedCc = normalizeWelcomeEmailCc(settings.welcomeEmailCc);
+      const needsUpdate = normalizedCc.some((recipient, index) => {
+        const existing = settings.welcomeEmailCc[index];
+        return existing?.displayName !== recipient.displayName ||
+          existing?.mail !== recipient.mail ||
+          existing?.email !== recipient.email ||
+          existing?.name !== recipient.name;
+      });
+      if (needsUpdate) {
+        settings.welcomeEmailCc = normalizedCc;
+        await settings.save();
+      }
     }
     res.json(settings);
   } catch (err) {
@@ -4056,10 +4284,13 @@ app.post('/api/onboarding/settings', async (req, res) => {
     const {
       approvers,
       selectedGroups,
+      basicLaptopGroup,
+      premiumLaptopGroup,
       approvalRule,
       autoAddReportingManager,
       welcomeEmailSubject,
       welcomeEmailBody,
+      welcomeEmailCc,
       updatedBy,
     } = req.body;
 
@@ -4071,10 +4302,13 @@ app.post('/api/onboarding/settings', async (req, res) => {
       {
         approvers: approvers || [],
         selectedGroups: selectedGroups || [],
+        basicLaptopGroup: basicLaptopGroup || null,
+        premiumLaptopGroup: premiumLaptopGroup || null,
         approvalRule: approvalRule || 'any',
         autoAddReportingManager: autoAddReportingManager || false,
         welcomeEmailSubject: welcomeEmailSubject || 'Welcome to the Team!',
         welcomeEmailBody: welcomeEmailBody || '',
+        welcomeEmailCc: normalizeWelcomeEmailCc(welcomeEmailCc),
         updatedBy: updatedBy || {},
         updatedAt: new Date(),
       },
@@ -4132,6 +4366,9 @@ app.post('/api/onboarding/settings', async (req, res) => {
             if (oldSettings.welcomeEmailBody !== welcomeEmailBody) {
               changes.push(`• Welcome email body was updated`);
             }
+            if (JSON.stringify(oldSettings.welcomeEmailCc || []) !== JSON.stringify(welcomeEmailCc || [])) {
+              changes.push(`• Welcome email CC recipients were updated`);
+            }
           }
           
           const html = buildHtmlEmail({
@@ -4182,6 +4419,7 @@ app.post("/api/onboarding/submit", async (req, res) => {
       employeeType,
       officeLocation,
       contactInfo,
+      laptopAssetType,
       creationType
     } = req.body;
 
@@ -4202,6 +4440,9 @@ app.post("/api/onboarding/submit", async (req, res) => {
     if (!otherEmail || !otherEmail.trim()) {
       return res.status(400).json({ message: "Personal email is required to send welcome credentials" });
     }
+    if (!laptopAssetType || !['Sandeza Laptop', 'Client-Side Laptop', 'Own Laptop'].includes(laptopAssetType)) {
+      return res.status(400).json({ message: "Laptop / Asset selection is required" });
+    }
 
     // ✅ GET APPROVERS FROM SETTINGS
     const settings = await OnboardingSettings.findOne();
@@ -4213,6 +4454,21 @@ app.post("/api/onboarding/submit", async (req, res) => {
       approvers = settings.approvers || [];
       approvalRule = settings.approvalRule || 'any';
       autoAddReportingManager = settings.autoAddReportingManager || false;
+    }
+
+    if (laptopAssetType === 'Sandeza Laptop' && !settings?.premiumLaptopGroup?.id) {
+      return res.status(400).json({ message: "Premium Laptop Group is not configured" });
+    }
+
+    const finalSelectedGroupIds = [...new Set(Array.isArray(selectedGroups) ? selectedGroups : [])];
+    const laptopGroup =
+      laptopAssetType === 'Sandeza Laptop'
+        ? settings?.premiumLaptopGroup
+        : ['Client-Side Laptop', 'Own Laptop'].includes(laptopAssetType)
+          ? settings?.basicLaptopGroup
+          : null;
+    if (laptopGroup?.id) {
+      finalSelectedGroupIds.push(laptopGroup.id);
     }
 
     // ✅ Add reporting manager as approver if enabled
@@ -4262,7 +4518,7 @@ app.post("/api/onboarding/submit", async (req, res) => {
         const data = await res.json();
         const allGroups = data.value || [];
         
-        groupNamesWithDetails = selectedGroups.map(groupId => {
+        groupNamesWithDetails = finalSelectedGroupIds.map(groupId => {
           const group = allGroups.find(g => g.id === groupId);
           return {
             id: group?.id || groupId,
@@ -4271,11 +4527,11 @@ app.post("/api/onboarding/submit", async (req, res) => {
         });
         console.log('✅ [ONBOARDING] Group names fetched:', groupNamesWithDetails.map(g => g.name).join(', '));
       } else {
-        groupNamesWithDetails = selectedGroups.map(id => ({ id, name: id }));
+        groupNamesWithDetails = finalSelectedGroupIds.map(id => ({ id, name: id }));
       }
     } catch (err) {
       console.error('⚠️ [ONBOARDING] Failed to fetch group details:', err.message);
-      groupNamesWithDetails = selectedGroups.map(id => ({ id, name: id }));
+      groupNamesWithDetails = finalSelectedGroupIds.map(id => ({ id, name: id }));
     }
 
     // Generate password if not provided
@@ -4305,6 +4561,7 @@ app.post("/api/onboarding/submit", async (req, res) => {
       personalEmail: otherEmail?.trim() || '',
       initialPassword: tempPassword || '',
       selectedGroups: groupNamesWithDetails || [],
+      laptopAssetType: laptopAssetType || '',
       approvalRule: approvalRule || 'any',
       approvers: finalApprovers.map(a => ({ 
         id: a.id || '', 
@@ -4428,12 +4685,6 @@ app.post("/api/onboarding/submit", async (req, res) => {
         const prodUrl = process.env.PROD_URL;
         const nowIST = new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata" });
         
-        const approverEmails = finalApprovers.map(a => a.mail).filter(Boolean);
-        
-        const recipients = new Set();
-        if (createdByEmail) recipients.add(createdByEmail);
-        approverEmails.forEach(email => recipients.add(email));
-
         const fields = [
           { label: "Request No.", value: request.requestNumber },
           { label: "Employee", value: `${firstName} ${lastName}` },
@@ -4447,17 +4698,34 @@ app.post("/api/onboarding/submit", async (req, res) => {
           { label: "Submitted At", value: nowIST },
         ];
 
-        const approverHtml = buildHtmlEmail({
-          title: `👤 New Onboarding Request: ${request.requestNumber}`,
-          subtitle: `Please review and approve this onboarding request`,
-          statusColor: "#002060",
-          fields,
-          description: additionalNotes || 'No additional notes provided.',
-          actionLink: `${prodUrl}/hr-request/${request._id}`,
-          actionText: "Review Request",
-        });
+        for (const approver of finalApprovers) {
+          if (!approver.mail) continue;
+          const approveToken = createEmailActionToken({
+            requestId: request._id,
+            actorEmail: approver.mail,
+            actorName: approver.displayName || approver.name || '',
+            actorId: approver.id || '',
+            action: 'approve',
+          });
+          const rejectToken = createEmailActionToken({
+            requestId: request._id,
+            actorEmail: approver.mail,
+            actorName: approver.displayName || approver.name || '',
+            actorId: approver.id || '',
+            action: 'reject',
+          });
+          const approverHtml = buildHtmlEmail({
+            title: `👤 New Onboarding Request: ${request.requestNumber}`,
+            subtitle: `Please review and approve this onboarding request`,
+            statusColor: "#002060",
+            fields,
+            description: additionalNotes || 'No additional notes provided.',
+            approveLink: `${getEmailActionBaseUrl()}/api/onboarding/${request._id}/email-action/approve/${approveToken}`,
+            rejectLink: `${getEmailActionBaseUrl()}/api/onboarding/${request._id}/email-action/reject/${rejectToken}`,
+          });
 
-        await sendEmail([...recipients], `[ONBOARDING] ${request.requestNumber} - Awaiting Approval`, approverHtml);
+          await sendEmail(approver.mail, `[ONBOARDING] ${request.requestNumber} - Awaiting Approval`, approverHtml);
+        }
 
         if (createdByEmail) {
           const confirmHtml = buildHtmlEmail({
@@ -4553,6 +4821,7 @@ app.get("/api/onboarding/:id", async (req, res) => {
       personalEmail: onboardingData.personalEmail || '',
       initialPassword: onboardingData.initialPassword || '',
       selectedGroups: onboardingData.selectedGroups || [],
+      laptopAssetType: onboardingData.laptopAssetType || '',
       approvalRule: onboardingData.approvalRule || 'any',
       azureUserId: onboardingData.azureUserId || '',
       azureUserCreated: onboardingData.azureUserCreated || false,
@@ -4581,6 +4850,124 @@ app.get("/api/onboarding/:id", async (req, res) => {
   } catch (err) {
     console.error("❌ Get onboarding request error:", err);
     res.status(500).json({ message: "Failed to fetch onboarding request" });
+  }
+});
+
+// Email Accept/Decline actions
+app.get("/api/onboarding/:id/email-action/:action/:token", async (req, res) => {
+  try {
+    const { id, action, token } = req.params;
+    if (!['approve', 'reject'].includes(action)) {
+      return res.redirect(`${getFrontendBaseUrl()}/email-action-result?status=error&resource=onboarding&message=${encodeURIComponent('Invalid email action')}`);
+    }
+
+    const payload = verifyEmailActionToken(token, action);
+    if (!payload || payload.requestId !== String(id)) {
+      return res.redirect(`${getFrontendBaseUrl()}/email-action-result?status=error&resource=onboarding&id=${encodeURIComponent(id)}&message=${encodeURIComponent('Invalid or expired email action link')}`);
+    }
+    if (!payload.actorEmail) {
+      return res.redirect(`${getFrontendBaseUrl()}/email-action-result?status=error&resource=onboarding&id=${encodeURIComponent(id)}&message=${encodeURIComponent('Missing approver identity')}`);
+    }
+
+    const endpoint = action === 'approve'
+      ? `/api/onboarding/${id}/approve`
+      : `/api/onboarding/${id}/reject`;
+    const body = action === 'approve'
+      ? {
+          actorEmail: payload.actorEmail,
+          actorName: payload.actorName,
+          actorId: payload.actorId,
+          note: 'Approved directly from email',
+        }
+      : {
+          actorEmail: payload.actorEmail,
+          actorName: payload.actorName,
+          actorId: payload.actorId,
+          reason: 'Rejected directly from email',
+          note: 'Rejected directly from email',
+        };
+
+    const response = await fetch(`${getEmailActionInternalBaseUrl()}${endpoint}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const result = await response.json().catch(() => ({}));
+
+    if (!response.ok) {
+      return res.redirect(
+        `${getFrontendBaseUrl()}/email-action-result?status=error&resource=onboarding&id=${encodeURIComponent(id)}&message=${encodeURIComponent(result.message || 'Unable to process this action')}`
+      );
+    }
+
+    const status = action === 'approve' ? 'approved' : 'rejected';
+    res.redirect(
+      `${getFrontendBaseUrl()}/email-action-result?status=${status}&resource=onboarding&id=${encodeURIComponent(id)}`
+    );
+  } catch (err) {
+    console.error('❌ Email action error:', err);
+    res.redirect(`${getFrontendBaseUrl()}/email-action-result?status=error&resource=onboarding&message=${encodeURIComponent('Unable to process this email action')}`);
+  }
+});
+
+// Generic direct email actions for password reset, admin access, and offboarding
+app.get("/api/email-action/:resource/:id/:action/:token", async (req, res) => {
+  try {
+    const { resource, id, action, token } = req.params;
+    if (!['requests', 'offboarding'].includes(resource)) {
+      return res.redirect(`${getFrontendBaseUrl()}/email-action-result?status=error&resource=request&message=${encodeURIComponent('Invalid request type')}`);
+    }
+    if (!['approve', 'reject'].includes(action)) {
+      return res.redirect(`${getFrontendBaseUrl()}/email-action-result?status=error&resource=${encodeURIComponent(resource)}&id=${encodeURIComponent(id)}&message=${encodeURIComponent('Invalid email action')}`);
+    }
+
+    const payload = verifyEmailActionToken(token, action);
+    if (!payload || payload.requestId !== String(id)) {
+      return res.redirect(`${getFrontendBaseUrl()}/email-action-result?status=error&resource=${encodeURIComponent(resource)}&id=${encodeURIComponent(id)}&message=${encodeURIComponent('Invalid or expired email action link')}`);
+    }
+    if (!payload.actorEmail) {
+      return res.redirect(`${getFrontendBaseUrl()}/email-action-result?status=error&resource=${encodeURIComponent(resource)}&id=${encodeURIComponent(id)}&message=${encodeURIComponent('Missing approver identity')}`);
+    }
+
+    const endpoint = resource === 'requests'
+      ? `/api/requests/${id}/${action}`
+      : `/api/offboarding/${id}/${action}`;
+    const body = resource === 'requests'
+      ? {
+          actorEmail: payload.actorEmail,
+          actorName: payload.actorName,
+          actorId: payload.actorId,
+          note: `${action === 'approve' ? 'Approved' : 'Rejected'} directly from email`,
+          reason: `${action === 'approve' ? 'Approved' : 'Rejected'} directly from email`,
+        }
+      : {
+          actorEmail: payload.actorEmail,
+          actorName: payload.actorName,
+          actorId: payload.actorId,
+          comment: action === 'approve' ? 'Approved directly from email' : '',
+          reason: action === 'reject' ? 'Rejected directly from email' : '',
+        };
+
+    const response = await fetch(`${getEmailActionInternalBaseUrl()}${endpoint}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const result = await response.json().catch(() => ({}));
+
+    if (!response.ok) {
+      return res.redirect(
+        `${getFrontendBaseUrl()}/email-action-result?status=error&resource=${encodeURIComponent(resource)}&id=${encodeURIComponent(id)}&message=${encodeURIComponent(result.message || 'Unable to process this action')}`
+      );
+    }
+
+    const status = action === 'approve' ? 'approved' : 'rejected';
+    res.redirect(
+      `${getFrontendBaseUrl()}/email-action-result?status=${status}&resource=${encodeURIComponent(resource)}&id=${encodeURIComponent(id)}`
+    );
+  } catch (err) {
+    console.error('❌ Generic email action error:', err);
+    res.redirect(`${getFrontendBaseUrl()}/email-action-result?status=error&resource=${encodeURIComponent(resource)}&id=${encodeURIComponent(id)}&message=${encodeURIComponent('Unable to process this email action')}`);
   }
 });
 
@@ -4870,6 +5257,20 @@ app.post("/api/onboarding/:id/approve", async (req, res) => {
           for (const remaining of remainingApprovers) {
             const remainingEmail = remaining.email || remaining.mail;
             if (remainingEmail) {
+              const approveToken = createEmailActionToken({
+                requestId: request._id,
+                actorEmail: remainingEmail,
+                actorName: remaining.name || '',
+                actorId: remaining.id || '',
+                action: 'approve',
+              });
+              const rejectToken = createEmailActionToken({
+                requestId: request._id,
+                actorEmail: remainingEmail,
+                actorName: remaining.name || '',
+                actorId: remaining.id || '',
+                action: 'reject',
+              });
               const remainingHtml = buildHtmlEmail({
                 title: `⏳ Onboarding Request Awaiting Your Approval: ${request.requestNumber}`,
                 subtitle: `${actorDisplayName} has approved, waiting for your approval`,
@@ -4882,8 +5283,8 @@ app.post("/api/onboarding/:id/approve", async (req, res) => {
                   { label: "Your Role", value: "Pending Approver" },
                 ],
                 description: `${actorDisplayName} has approved this onboarding request. Please review and approve it so the user account can be created.`,
-                actionLink: `${prodUrl}/hr-request/${request._id}`,
-                actionText: "Review & Approve",
+                approveLink: `${getEmailActionBaseUrl()}/api/onboarding/${request._id}/email-action/approve/${approveToken}`,
+                rejectLink: `${getEmailActionBaseUrl()}/api/onboarding/${request._id}/email-action/reject/${rejectToken}`,
               });
               await sendEmail(remainingEmail, `[ONBOARDING] ${request.requestNumber} - Awaiting Your Approval`, remainingHtml);
             }
@@ -5024,11 +5425,21 @@ app.post("/api/onboarding/:id/approve", async (req, res) => {
             });
 
             const welcomeDestination = onboardingData.personalEmail || onboardingData.userPrincipalName;
+            const welcomeCcAddresses = (settings?.welcomeEmailCc || [])
+              .map(recipient => recipient.mail || recipient.email)
+              .filter(Boolean)
+              .map(email => email.trim())
+              .filter((email, index, all) =>
+                /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) &&
+                all.findIndex(item => item.toLowerCase() === email.toLowerCase()) === index
+              );
+
             await sendEmail(
               welcomeDestination,
               `🎉 ${welcomeSubject}`,
               welcomeHtml,
-              logoAttachment ? [logoAttachment] : []
+              logoAttachment ? [logoAttachment] : [],
+              welcomeCcAddresses
             );
             
             // Also notify requester that account is created (if different from welcome destination)
@@ -5675,28 +6086,46 @@ const prodUrlForOffboarding = () => process.env.PROD_URL || '';
 const sendOffboardingStageEmail = async (request) => {
   const stage = request.stages[request.currentStage - 1];
   if (!stage) return;
-  const recipients = (stage.approvers || []).map(a => a.email).filter(Boolean);
+  const recipients = (stage.approvers || [])
+    .map(a => ({ email: a.email || a.mail, name: a.name || a.displayName || '', id: a.id || '' }))
+    .filter(a => a.email);
   if (recipients.length === 0) {
     console.warn(`⚠️ [OFFBOARDING] ${request.requestNumber}: stage ${stage.stage} (${stage.label}) has no approvers configured — email not sent. Check Offboarding Settings.`);
     return;
   }
   const actionLabel = request.actionType === 'delete' ? 'Delete' : 'Disable';
-  const html = buildHtmlEmail({
-    title: `📋 Offboarding Approval Needed: ${request.requestNumber}`,
-    subtitle: `${stage.label} — Stage ${stage.stage}`,
-    statusColor: '#e98404',
-    fields: [
-      { label: "Request No.", value: request.requestNumber },
-      { label: "Employee", value: `${request.targetUser.name} (${request.targetUser.email})` },
-      { label: "Action", value: actionLabel },
-      { label: "Schedule", value: request.scheduleType === 'scheduled' ? `Scheduled for ${new Date(request.scheduledAt).toLocaleString()}` : 'Immediate' },
-      { label: "Requested By", value: request.createdByName || request.createdByEmail },
-    ],
-    description: `Please review and approve or reject this ${actionLabel.toLowerCase()} request for ${request.targetUser.name}.`,
-    actionLink: `${prodUrlForOffboarding()}/offboarding-request/${request._id}`,
-    actionText: 'Review Request',
-  });
-  await sendEmail(recipients, `[OFFBOARDING] ${request.requestNumber} - Approval Needed (Stage ${stage.stage})`, html);
+  for (const recipient of recipients) {
+    const approveToken = createEmailActionToken({
+      requestId: request._id,
+      actorEmail: recipient.email,
+      actorName: recipient.name,
+      actorId: recipient.id,
+      action: 'approve',
+    });
+    const rejectToken = createEmailActionToken({
+      requestId: request._id,
+      actorEmail: recipient.email,
+      actorName: recipient.name,
+      actorId: recipient.id,
+      action: 'reject',
+    });
+    const html = buildHtmlEmail({
+      title: `📋 Offboarding Approval Needed: ${request.requestNumber}`,
+      subtitle: `${stage.label} — Stage ${stage.stage}`,
+      statusColor: '#e98404',
+      fields: [
+        { label: "Request No.", value: request.requestNumber },
+        { label: "Employee", value: `${request.targetUser.name} (${request.targetUser.email})` },
+        { label: "Action", value: actionLabel },
+        { label: "Schedule", value: request.scheduleType === 'scheduled' ? `Scheduled for ${new Date(request.scheduledAt).toLocaleString()}` : 'Immediate' },
+        { label: "Requested By", value: request.createdByName || request.createdByEmail },
+      ],
+      description: `Please review and approve or reject this ${actionLabel.toLowerCase()} request for ${request.targetUser.name}.`,
+      approveLink: `${getEmailActionBaseUrl()}/api/email-action/offboarding/${request._id}/approve/${approveToken}`,
+      rejectLink: `${getEmailActionBaseUrl()}/api/email-action/offboarding/${request._id}/reject/${rejectToken}`,
+    });
+    await sendEmail(recipient.email, `[OFFBOARDING] ${request.requestNumber} - Approval Needed (Stage ${stage.stage})`, html);
+  }
 };
 
 const sendOffboardingStatusEmail = async (request, subject, subtitle, description) => {

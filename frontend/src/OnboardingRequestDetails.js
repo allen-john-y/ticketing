@@ -1021,6 +1021,7 @@ function OnboardingFormDetails() {
   const workEmail = request.userPrincipalName || `${request.emailPrefix}@${process.env.REACT_APP_COMPANY_DOMAIN || 'sandeza-inc.com'}`;
   const reportingName = request.reportingTo?.name || request.onboarding?.reportingTo?.name || '—';
   const reportingEmail = request.reportingTo?.email || request.onboarding?.reportingTo?.email;
+  const laptopAssetType = request.laptopAssetType || request.onboarding?.laptopAssetType || '—';
 
   // Only approvers see the action bar
   const showActionBar = isApproverUser && isPendingApproval;
@@ -1090,6 +1091,10 @@ function OnboardingFormDetails() {
               <span className="v" style={{ textTransform: 'capitalize' }}>{request.workLocation || '—'}</span>
             </div>
             <div className="of-badge-row">
+              <span className="k">Laptop / Asset</span>
+              <span className="v">{laptopAssetType}</span>
+            </div>
+            <div className="of-badge-row">
               <span className="k">Created</span>
               <span className="v">{formatDateShort(request.createdAt)}</span>
             </div>
@@ -1141,6 +1146,10 @@ function OnboardingFormDetails() {
                     <div className="of-field">
                       <span className="k">Work Location</span>
                       <span className="v" style={{ textTransform: 'capitalize' }}>{request.workLocation || '—'}</span>
+                    </div>
+                    <div className="of-field">
+                      <span className="k">Laptop / Asset</span>
+                      <span className="v">{laptopAssetType}</span>
                     </div>
                   </div>
                 </div>
@@ -1324,6 +1333,7 @@ function OnboardingFormDetails() {
                   <div className="of-pr-row"><span className="label">Department:</span><span className="value">{request.department}</span></div>
                   <div className="of-pr-row"><span className="label">Work Email:</span><span className="value" style={{ fontSize: '12px' }}>{workEmail}</span></div>
                   <div className="of-pr-row"><span className="label">Personal Email:</span><span className="value" style={{ fontSize: '12px' }}>{personalEmail}</span></div>
+                  <div className="of-pr-row"><span className="label">Laptop / Asset:</span><span className="value">{laptopAssetType}</span></div>
                   <div className="of-pr-row"><span className="label">Reporting Manager:</span><span className="value">{reportingName}</span></div>
                 </div>
               </div>

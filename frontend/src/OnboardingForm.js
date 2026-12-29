@@ -22,6 +22,7 @@ function OnboardingForm() {
     department: '',
     employeeType: '',
     gender: '',
+    laptopAssetType: '',
     workLocation: 'remote',
     officeLocation: '',
     otherEmail: '',
@@ -35,7 +36,11 @@ function OnboardingForm() {
   const [employeeTypes, setEmployeeTypes] = useState([]);
   const [loadingEmployeeTypes, setLoadingEmployeeTypes] = useState(false);
   const [selectedGroups, setSelectedGroups] = useState([]);
+  const [basicLaptopGroup, setBasicLaptopGroup] = useState(null);
+  const [premiumLaptopGroup, setPremiumLaptopGroup] = useState(null);
   const [loadingSettings, setLoadingSettings] = useState(false);
+  const [licenses, setLicenses] = useState([]);
+  const [loadingLicenses, setLoadingLicenses] = useState(false);
 
   const [reportingToSearchQuery, setReportingToSearchQuery] = useState('');
   const [reportingToResults, setReportingToResults] = useState([]);
@@ -91,6 +96,7 @@ function OnboardingForm() {
     fetchDepartments();
     fetchEmployeeTypes();
     fetchOnboardingSettings();
+    fetchLicenses();
   }, []);
 
   const fetchDepartments = async () => {
@@ -134,10 +140,25 @@ function OnboardingForm() {
         setSelectedGroups(res.data.selectedGroups);
         console.log('✅ Loaded groups from settings:', res.data.selectedGroups);
       }
+      setBasicLaptopGroup(res.data?.basicLaptopGroup || null);
+      setPremiumLaptopGroup(res.data?.premiumLaptopGroup || null);
     } catch (err) {
       console.error('Failed to fetch onboarding settings:', err);
     } finally {
       setLoadingSettings(false);
+    }
+  };
+
+  const fetchLicenses = async () => {
+    setLoadingLicenses(true);
+    try {
+      const res = await axios.get(`${BACKEND}/api/licenses`);
+      setLicenses(Array.isArray(res.data) ? res.data : []);
+    } catch (err) {
+      console.error('Failed to fetch license availability:', err);
+      setLicenses([]);
+    } finally {
+      setLoadingLicenses(false);
     }
   };
 
@@ -321,6 +342,22 @@ function OnboardingForm() {
   const getRequiredFieldClass = (value) =>
     showValidationErrors && !value.trim() ? ' onb-field-missing' : '';
 
+  const getSelectedLaptopLicenseInfo = () => {
+    if (!formData.laptopAssetType) return [];
+
+    const selectedGroup =
+      formData.laptopAssetType === 'Sandeza Laptop'
+        ? premiumLaptopGroup
+        : basicLaptopGroup;
+
+    if (!selectedGroup?.id) return [];
+
+    return licenses.filter(license =>
+      license.groupId &&
+      license.groupId.toLowerCase() === selectedGroup.id.toLowerCase()
+    );
+  };
+
   const handleSubmit = async () => {
     setShowValidationErrors(true);
 
@@ -333,6 +370,7 @@ function OnboardingForm() {
       formData.department,
       formData.employeeType,
       formData.gender,
+      formData.laptopAssetType,
       formData.otherEmail,
       formData.phoneNumber,
       formData.contactInfo.street,
@@ -355,18 +393,36 @@ function OnboardingForm() {
       return;
     }
 
-    if (selectedGroups.length === 0) {
+    const laptopGroupId =
+      formData.laptopAssetType === 'Sandeza Laptop'
+        ? premiumLaptopGroup?.id
+        : basicLaptopGroup?.id;
+    if (selectedGroups.length === 0 && !laptopGroupId) {
       showToast('No groups configured in onboarding settings. Please contact admin.', 'error');
+      return;
+    }
+
+    const selectedLicenseInfo = getSelectedLaptopLicenseInfo();
+    if (selectedLicenseInfo.length > 0 && selectedLicenseInfo.every(license => license.available <= 0)) {
+      showToast('No licenses are available for the selected laptop type', 'error');
       return;
     }
 
     setSubmitting(true);
     try {
       const tempPassword = generatePassword();
+      const laptopGroupId =
+        formData.laptopAssetType === 'Sandeza Laptop'
+          ? premiumLaptopGroup?.id
+          : basicLaptopGroup?.id;
+      const finalGroupIds = [...new Set([
+        ...selectedGroups,
+        ...(laptopGroupId ? [laptopGroupId] : []),
+      ])];
       
       const payload = {
         ...formData,
-        selectedGroups: selectedGroups,
+        selectedGroups: finalGroupIds,
         initialPassword: tempPassword,
         createdBy: currentUser.localAccountId || '',
         createdByName: currentUser.name || '',
@@ -390,12 +446,10 @@ function OnboardingForm() {
   };
 
   const generatePassword = () => {
-    const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*';
-    let password = '';
-    for (let i = 0; i < 10; i++) {
-      password += chars.charAt(Math.floor(Math.random() * chars.length));
-    }
-    return password + 'A1!';
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%';
+    const values = new Uint32Array(8);
+    window.crypto.getRandomValues(values);
+    return Array.from(values, value => chars[value % chars.length]).join('');
   };
 
   const resetForm = () => {
@@ -408,6 +462,7 @@ function OnboardingForm() {
       department: '',
       employeeType: '',
       gender: '',
+      laptopAssetType: '',
       workLocation: 'remote',
       officeLocation: '',
       otherEmail: '',
@@ -970,6 +1025,56 @@ function OnboardingForm() {
                     <option key={type} value={type}>{type}</option>
                   ))}
                 </select>
+              </div>
+              <div className="onb-form-group">
+                <label className="onb-form-label">
+                  Laptop / Asset <span className="required">*</span>
+                </label>
+                <select
+                  className={`onb-form-select${getRequiredFieldClass(formData.laptopAssetType)}`}
+                  name="laptopAssetType"
+                  value={formData.laptopAssetType}
+                  onChange={handleInputChange}
+                >
+                  <option value="">Select Laptop / Asset</option>
+                  <option value="Sandeza Laptop">Sandeza Laptop</option>
+                  <option value="Client-Side Laptop">Client-Side Laptop</option>
+                  <option value="Own Laptop">Own Laptop</option>
+                </select>
+                {formData.laptopAssetType && (
+                  <div style={{ marginTop: '8px' }}>
+                    {loadingLicenses ? (
+                      <div style={{ fontSize: '12px', color: '#64748b' }}>Checking license availability...</div>
+                    ) : (
+                      (() => {
+                        const selectedLicenseInfo = getSelectedLaptopLicenseInfo();
+                        if (selectedLicenseInfo.length === 0) {
+                          return (
+                            <div style={{ fontSize: '12px', color: '#b45309', background: '#fffbeb', border: '1px solid #fde68a', borderRadius: '8px', padding: '8px 10px' }}>
+                              No license is mapped to the configured {formData.laptopAssetType === 'Sandeza Laptop' ? 'Premium' : 'Basic'} laptop group.
+                            </div>
+                          );
+                        }
+                        return selectedLicenseInfo.map(license => (
+                          <div
+                            key={license.skuId}
+                            style={{
+                              fontSize: '12px',
+                              color: license.available > 0 ? '#047857' : '#b91c1c',
+                              background: license.available > 0 ? '#ecfdf5' : '#fef2f2',
+                              border: `1px solid ${license.available > 0 ? '#a7f3d0' : '#fecaca'}`,
+                              borderRadius: '8px',
+                              padding: '8px 10px',
+                              marginBottom: '6px',
+                            }}
+                          >
+                            <strong>{license.displayName}</strong>: {license.available} of {license.total} licenses available
+                          </div>
+                        ));
+                      })()
+                    )}
+                  </div>
+                )}
               </div>
             </div>
 

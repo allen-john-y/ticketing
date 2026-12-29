@@ -23,6 +23,15 @@ export default function OnboardingSettings() {
   const approverInputRef = useRef(null);
   const approverDropdownRef = useRef(null);
 
+  // State for Welcome Email CC Recipients
+  const [welcomeEmailCc, setWelcomeEmailCc] = useState([]);
+  const [ccSearchQuery, setCcSearchQuery] = useState('');
+  const [ccResults, setCcResults] = useState([]);
+  const [searchingCc, setSearchingCc] = useState(false);
+  const [showCcDropdown, setShowCcDropdown] = useState(false);
+  const ccInputRef = useRef(null);
+  const ccDropdownRef = useRef(null);
+
   // State for Groups
   const [allGroups, setAllGroups] = useState([]);
   const [selectedGroups, setSelectedGroups] = useState([]);
@@ -34,8 +43,11 @@ export default function OnboardingSettings() {
   const [settings, setSettings] = useState({
     approvers: [],
     selectedGroups: [],
+    basicLaptopGroup: null,
+    premiumLaptopGroup: null,
     approvalRule: 'any',
     autoAddReportingManager: false,
+    welcomeEmailCc: [],
     welcomeEmailSubject: 'Welcome to the Team!',
     welcomeEmailBody: `Dear {firstName},
 
@@ -69,6 +81,10 @@ IT Team`,
           approverInputRef.current && !approverInputRef.current.contains(e.target)) {
         setShowApproverDropdown(false);
       }
+      if (ccDropdownRef.current && !ccDropdownRef.current.contains(e.target) &&
+          ccInputRef.current && !ccInputRef.current.contains(e.target)) {
+        setShowCcDropdown(false);
+      }
     };
     document.addEventListener('mousedown', handler);
     return () => document.removeEventListener('mousedown', handler);
@@ -92,6 +108,7 @@ IT Team`,
         setSettings(res.data);
         setApprovers(res.data.approvers || []);
         setSelectedGroups(res.data.selectedGroups || []);
+        setWelcomeEmailCc(res.data.welcomeEmailCc || []);
         
         // ✅ Smart mode detection: If no approvers, show edit mode
         const hasData = res.data.approvers && res.data.approvers.length > 0;
@@ -204,6 +221,66 @@ IT Team`,
     setApprovers(prev => prev.filter(a => a.id !== userId));
   };
 
+  const searchCcRecipients = async (query) => {
+    if (!query || query.trim().length < 2) {
+      setCcResults([]);
+      setShowCcDropdown(false);
+      setSearchingCc(false);
+      return;
+    }
+
+    setSearchingCc(true);
+    setShowCcDropdown(true);
+
+    try {
+      const token = await instance.acquireTokenSilent({
+        scopes: ['User.Read.All'],
+        account: accounts[0],
+      });
+
+      const q = query.trim().replace(/'/g, "''");
+      const filter = `startswith(mail,'${q}') or startswith(displayName,'${q}') or startswith(userPrincipalName,'${q}')`;
+      const res = await fetch(
+        `https://graph.microsoft.com/v1.0/users?$filter=${encodeURIComponent(filter)}&$select=id,displayName,mail,userPrincipalName&$top=10`,
+        { headers: { Authorization: `Bearer ${token.accessToken}` } }
+      );
+      const data = await res.json();
+      const results = (data.value || []).map(u => ({
+        id: u.id,
+        displayName: u.displayName || u.mail || u.userPrincipalName || '(no name)',
+        mail: u.mail || u.userPrincipalName || '',
+      }));
+
+      const existingEmails = new Set(welcomeEmailCc.map(c => (c.mail || c.email || '').toLowerCase()));
+      setCcResults(results.filter(u => u.mail && !existingEmails.has(u.mail.toLowerCase())));
+    } catch (err) {
+      console.error('Error searching CC recipients:', err);
+      setCcResults([]);
+    } finally {
+      setSearchingCc(false);
+    }
+  };
+
+  const handleCcSearch = (value) => {
+    setCcSearchQuery(value);
+    searchCcRecipients(value);
+  };
+
+  const addCcRecipient = (user) => {
+    setWelcomeEmailCc(prev => [...prev, user]);
+    setCcSearchQuery('');
+    setCcResults([]);
+    setShowCcDropdown(false);
+  };
+
+  const removeCcRecipient = (recipient) => {
+    const recipientEmail = (recipient.mail || recipient.email || '').toLowerCase();
+    setWelcomeEmailCc(prev => prev.filter(c => {
+      const email = (c.mail || c.email || '').toLowerCase();
+      return recipient.id ? c.id !== recipient.id : email !== recipientEmail;
+    }));
+  };
+
   const handleGroupToggle = (groupId) => {
     setSelectedGroups(prev => {
       if (prev.includes(groupId)) {
@@ -256,6 +333,7 @@ IT Team`,
   const handleCancel = () => {
     setApprovers(settings.approvers || []);
     setSelectedGroups(settings.selectedGroups || []);
+    setWelcomeEmailCc(settings.welcomeEmailCc || []);
     setIsEditing(false);
   };
 
@@ -271,6 +349,7 @@ IT Team`,
         ...settings,
         approvers: approvers,
         selectedGroups: selectedGroups,
+        welcomeEmailCc: welcomeEmailCc,
         updatedBy: {
           id: currentUser.localAccountId || '',
           name: currentUser.name || '',
@@ -284,6 +363,7 @@ IT Team`,
         ...prev,
         approvers: approvers,
         selectedGroups: selectedGroups,
+        welcomeEmailCc: welcomeEmailCc,
       }));
       
       showToast('Onboarding settings saved successfully!', 'success');
@@ -305,6 +385,18 @@ IT Team`,
 
   const getSelectedGroupDetails = () => {
     return allGroups.filter(g => selectedGroups.includes(g.id));
+  };
+
+  const getCcRecipientLabel = (recipient) => {
+    const displayName = recipient?.displayName || recipient?.name;
+    const email = recipient?.mail || recipient?.email || '';
+    if (displayName && displayName !== email) {
+      return displayName;
+    }
+    if (email.includes('@')) {
+      return email.split('@')[0];
+    }
+    return displayName || 'Unknown user';
   };
 
   const hasSettingsData = approvers.length > 0 || selectedGroups.length > 0;
@@ -1246,6 +1338,67 @@ IT Team`,
         )}
       </div>
 
+      {/* Laptop / Asset Groups */}
+      <div className="os-card">
+        <div className="os-card-title">
+          <div className="os-card-title-left">💻 Laptop / Asset Groups</div>
+        </div>
+
+        {isEditing ? (
+          <div className="onb-form-row" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+            <div>
+              <label className="os-label">Basic Laptop Group</label>
+              <select
+                className="os-input"
+                value={settings.basicLaptopGroup?.id || ''}
+                onChange={e => {
+                  const group = allGroups.find(g => g.id === e.target.value);
+                  setSettings(prev => ({
+                    ...prev,
+                    basicLaptopGroup: group ? { id: group.id, name: group.displayName, mail: group.mail || '' } : null,
+                  }));
+                }}
+              >
+                <option value="">Select Basic Laptop Group</option>
+                {allGroups.map(group => (
+                  <option key={group.id} value={group.id}>{group.displayName}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="os-label">Premium Laptop Group</label>
+              <select
+                className="os-input"
+                value={settings.premiumLaptopGroup?.id || ''}
+                onChange={e => {
+                  const group = allGroups.find(g => g.id === e.target.value);
+                  setSettings(prev => ({
+                    ...prev,
+                    premiumLaptopGroup: group ? { id: group.id, name: group.displayName, mail: group.mail || '' } : null,
+                  }));
+                }}
+              >
+                <option value="">Select Premium Laptop Group</option>
+                {allGroups.map(group => (
+                  <option key={group.id} value={group.id}>{group.displayName}</option>
+                ))}
+              </select>
+            </div>
+          </div>
+        ) : (
+          <div>
+            <div style={{ marginBottom: '8px' }}>
+              <strong style={{ fontSize: '14px', color: 'var(--navy)' }}>Basic:</strong>
+              <span style={{ marginLeft: '8px' }}>{settings.basicLaptopGroup?.name || 'Not configured'}</span>
+            </div>
+            <div>
+              <strong style={{ fontSize: '14px', color: 'var(--navy)' }}>Premium:</strong>
+              <span style={{ marginLeft: '8px' }}>{settings.premiumLaptopGroup?.name || 'Not configured'}</span>
+            </div>
+          </div>
+        )}
+      </div>
+
       {/* Email Content Section */}
       <div className="os-card">
         <div className="os-card-title">
@@ -1254,6 +1407,58 @@ IT Team`,
 
         {isEditing ? (
           <>
+            <div style={{ position: 'relative', marginBottom: '12px' }}>
+              <label className="os-label">CC in Mail</label>
+              <input
+                ref={ccInputRef}
+                className="os-input"
+                placeholder="Search users to CC..."
+                value={ccSearchQuery}
+                onChange={e => handleCcSearch(e.target.value)}
+                onFocus={() => ccSearchQuery.length >= 2 && setShowCcDropdown(true)}
+                autoComplete="off"
+              />
+              {searchingCc && (
+                <div style={{ fontSize: '12px', color: 'var(--muted)', marginTop: '6px' }}>Searching...</div>
+              )}
+              {showCcDropdown && ccResults.length > 0 && (
+                <div ref={ccDropdownRef} className="os-user-dropdown">
+                  {ccResults.map(user => (
+                    <div key={user.id} className="os-dd-item" onClick={() => addCcRecipient(user)}>
+                      <div className="os-dd-avatar">{user.displayName.charAt(0).toUpperCase()}</div>
+                      <div>
+                        <div className="os-dd-name">{user.displayName}</div>
+                        <div className="os-dd-email">{user.mail}</div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {welcomeEmailCc.length > 0 && (
+                <div className="os-group-capsules" style={{ marginTop: '8px' }}>
+                  {welcomeEmailCc.map(recipient => (
+                    <span
+                      key={recipient.id || recipient.mail || recipient.email}
+                      className="os-group-capsule"
+                      style={{
+                        borderColor: '#3b82f6',
+                        background: 'rgba(59,130,246,0.1)',
+                        color: '#2563eb',
+                      }}
+                    >
+                      {getCcRecipientLabel(recipient)}
+                      <button
+                        className="remove-btn"
+                        onClick={() => removeCcRecipient(recipient)}
+                      >
+                        ✕
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+
             <div style={{ marginBottom: '12px' }}>
               <label className="os-label">Email Subject</label>
               <input
@@ -1279,6 +1484,29 @@ IT Team`,
           </>
         ) : (
           <div>
+            <div style={{ marginBottom: '8px' }}>
+              <strong style={{ fontSize: '14px', color: 'var(--navy)', marginRight: '8px' }}>CC:</strong>
+              {welcomeEmailCc.length ? (
+                <div className="os-group-capsules" style={{ display: 'inline-flex', verticalAlign: 'middle' }}>
+                  {welcomeEmailCc.map(recipient => (
+                    <span
+                      key={recipient.id || recipient.mail || recipient.email}
+                      className="os-group-capsule"
+                      style={{
+                        borderColor: '#3b82f6',
+                        background: 'rgba(59,130,246,0.1)',
+                        color: '#2563eb',
+                        cursor: 'default',
+                      }}
+                    >
+                      {getCcRecipientLabel(recipient)}
+                    </span>
+                  ))}
+                </div>
+              ) : (
+                <span style={{ fontSize: '14px', color: 'var(--muted)' }}>None</span>
+              )}
+            </div>
             <div style={{ marginBottom: '6px' }}>
               <strong style={{ fontSize: '14px', color: 'var(--navy)' }}>Subject:</strong>
               <span style={{ fontSize: '14px', marginLeft: '8px' }}>{settings.welcomeEmailSubject}</span>
