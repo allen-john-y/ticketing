@@ -32,6 +32,7 @@ function AssetRegistry() {
   const [selectAll, setSelectAll] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
 
   // Edit modal state
   const [showEditModal, setShowEditModal] = useState(false);
@@ -90,8 +91,79 @@ function AssetRegistry() {
   const fetchAssets = async () => {
     setLoading(true);
     try {
-      const response = await axios.get(`${BACKEND}/api/assets`);
-      const assetData = response.data || [];
+      const [mongoResponse, intuneResponse] = await Promise.all([
+        axios.get(`${BACKEND}/api/assets`).catch(() => ({ data: [] })),
+        axios.get(`${BACKEND}/api/intune/managed-devices`).catch(() => ({ data: { devices: [] } })),
+      ]);
+
+      const mongoAssets = mongoResponse.data || [];
+      const intuneDevices = intuneResponse.data?.devices || [];
+      const mongoBySerial = new Map(
+        mongoAssets
+          .filter(asset => asset.serialNumber)
+          .map(asset => [asset.serialNumber.trim().toLowerCase(), asset])
+      );
+
+      const intuneAssets = intuneDevices
+        .filter(device =>
+          device.serialNumber &&
+          device.serialNumber !== '0' &&
+          device.serialNumber.toLowerCase() !== 'unknown'
+        )
+        .map(device => {
+          const serial = device.serialNumber.trim();
+          const existing = mongoBySerial.get(serial.toLowerCase());
+          if (existing) return existing;
+
+          const isCompliant = device.complianceState === 'compliant';
+          const isNonCompliant = device.complianceState === 'noncompliant';
+          return {
+            id: `intune-${device.intuneDeviceId}`,
+            name: device.intuneDeviceName || device.model || 'Intune device',
+            type: device.operatingSystem || 'Computer',
+            assetTag: `INT-${serial}`,
+            serialNumber: serial,
+            brand: device.brand || '',
+            model: device.model || '',
+            status: device.userPrincipalName ? 'Assigned' : 'Unassigned',
+            health: isCompliant ? 'Healthy' : isNonCompliant ? 'Critical' : 'Warning',
+            assignedTo: device.userPrincipalName
+              ? {
+                  azureObjectId: device.azureUserId || device.userPrincipalName,
+                  name: device.userDisplayName || device.userPrincipalName,
+                  email: device.userEmail || device.userPrincipalName,
+                  department: device.userDepartment || device.userJobTitle || '',
+                  jobTitle: device.userJobTitle || '',
+                }
+              : null,
+            issues: [],
+            location: '',
+            intuneDeviceId: device.intuneDeviceId,
+            intuneDeviceName: device.intuneDeviceName,
+            operatingSystem: device.operatingSystem,
+            operatingSystemName: device.operatingSystemName,
+            osVersion: device.osVersion,
+            complianceState: device.complianceState,
+            managementState: device.managementState,
+            ownership: device.ownership,
+            deviceCategory: device.deviceCategory,
+            azureADDeviceId: device.azureADDeviceId,
+            wifiMacAddress: device.wifiMacAddress,
+            ethernetMacAddress: device.ethernetMacAddress,
+            phoneNumber: device.phoneNumber,
+            imei: device.imei,
+            meid: device.meid,
+            enrolledDateTime: device.enrolledDateTime,
+            lastSyncDateTime: device.lastSyncDateTime,
+            source: 'intune',
+          };
+        });
+
+      const intuneSerials = new Set(intuneAssets.map(asset => asset.serialNumber?.trim().toLowerCase()));
+      const uniqueMongoAssets = mongoAssets.filter(
+        asset => !asset.serialNumber || !intuneSerials.has(asset.serialNumber.trim().toLowerCase())
+      );
+      const assetData = [...intuneAssets, ...uniqueMongoAssets];
       setAssets(assetData);
       calculateStats(assetData);
     } catch (err) {
@@ -239,6 +311,7 @@ function AssetRegistry() {
   const handleBulkDelete = async () => {
     if (selectedAssets.size === 0) return;
     setDeleting(true);
+    setDeleteError('');
     try {
       const assetIds = Array.from(selectedAssets);
       await axios.delete(`${BACKEND}/api/assets/bulk`, { data: { ids: assetIds } });
@@ -248,7 +321,10 @@ function AssetRegistry() {
       setShowDeleteConfirm(false);
     } catch (err) {
       console.error('Error deleting assets:', err);
-      alert('Failed to delete selected assets. Please try again.');
+      setDeleteError(
+        err.response?.data?.message ||
+        'Failed to delete selected assets. Please try again.'
+      );
     } finally {
       setDeleting(false);
     }
@@ -1503,7 +1579,10 @@ function AssetRegistry() {
           {selectedAssets.size > 0 && (
             <button
               className="asset-add-btn danger"
-              onClick={() => setShowDeleteConfirm(true)}
+              onClick={() => {
+                setDeleteError('');
+                setShowDeleteConfirm(true);
+              }}
               disabled={deleting}
             >
               🗑️ Delete Selected ({selectedAssets.size})
@@ -1662,6 +1741,7 @@ function AssetRegistry() {
                           className="asset-checkbox"
                           checked={selectedAssets.has(assetId)}
                           onChange={() => toggleAssetSelection(assetId)}
+                          disabled={asset.source === 'intune'}
                         />
                       </td>
                       <td>
@@ -1711,36 +1791,46 @@ function AssetRegistry() {
                         </span>
                       </td>
                       <td style={{ fontSize: '13px', color: '#64748b' }}>
-                        {asset.location}
+                        {asset.source === 'intune'
+                          ? (asset.deviceCategory || asset.ownership || asset.location || 'Intune')
+                          : asset.location}
                       </td>
                       <td onClick={(e) => e.stopPropagation()} className="actions-cell">
-                        <button
-                          className="row-action-btn edit"
-                          onClick={() => openEditModal(asset)}
-                        >
-                          ✏️ Edit
-                        </button>
-                        {asset.status === 'In Repair' && (
-                          <button
-                            className="row-action-btn resolve"
-                            onClick={() => requestResolve(asset)}
-                            disabled={resolvingId === assetId}
-                          >
-                            {resolvingId === assetId ? 'Resolving…' : 'Mark Resolved'}
-                          </button>
-                        )}
-                        {asset.assignedTo?.azureObjectId ? (
-                          <button className="row-action-btn unassign" onClick={() => requestUnassign(asset)}>
-                            Unassign
-                          </button>
+                        {asset.source === 'intune' ? (
+                          <span style={{ color: '#64748b', fontSize: '12px', whiteSpace: 'nowrap' }}>
+                            Intune managed
+                          </span>
                         ) : (
-                          <button className="row-action-btn assign" onClick={() => openAssignModal(asset)}>
-                            Assign
-                          </button>
+                          <>
+                            <button
+                              className="row-action-btn edit"
+                              onClick={() => openEditModal(asset)}
+                            >
+                              ✏️ Edit
+                            </button>
+                            {asset.status === 'In Repair' && (
+                              <button
+                                className="row-action-btn resolve"
+                                onClick={() => requestResolve(asset)}
+                                disabled={resolvingId === assetId}
+                              >
+                                {resolvingId === assetId ? 'Resolving…' : 'Mark Resolved'}
+                              </button>
+                            )}
+                            {asset.assignedTo?.azureObjectId ? (
+                              <button className="row-action-btn unassign" onClick={() => requestUnassign(asset)}>
+                                Unassign
+                              </button>
+                            ) : (
+                              <button className="row-action-btn assign" onClick={() => openAssignModal(asset)}>
+                                Assign
+                              </button>
+                            )}
+                            <button className="row-action-btn issue" onClick={() => openIssueModal(asset)}>
+                              {asset.status === 'In Repair' ? 'Update Issue' : 'Report Issue'}
+                            </button>
+                          </>
                         )}
-                        <button className="row-action-btn issue" onClick={() => openIssueModal(asset)}>
-                          {asset.status === 'In Repair' ? 'Update Issue' : 'Report Issue'}
-                        </button>
                       </td>
                     </tr>
                   );
@@ -1777,6 +1867,8 @@ function AssetRegistry() {
             </div>
 
             <div className="modal-actions-bar">
+              {selectedAsset.source !== 'intune' ? (
+              <>
               <button
                 className="row-action-btn edit"
                 onClick={() => { closeDetailModal(); openEditModal(selectedAsset); }}
@@ -1804,6 +1896,10 @@ function AssetRegistry() {
               <button className="row-action-btn issue" onClick={() => openIssueModal(selectedAsset)}>
                 {selectedAsset.status === 'In Repair' ? 'Update Issue' : 'Report Issue'}
               </button>
+              </>
+              ) : (
+                <span style={{ color: '#64748b', fontSize: '13px' }}>Managed by Microsoft Intune — read-only</span>
+              )}
             </div>
 
             <div className="modal-body">
@@ -1880,6 +1976,42 @@ function AssetRegistry() {
                 <div className="label">Location</div>
                 <div className="value">{selectedAsset.location}</div>
               </div>
+              {selectedAsset.source === 'intune' && (
+                <>
+                  <div className="detail-item">
+                    <div className="label">Operating System</div>
+                    <div className="value">{selectedAsset.operatingSystemName || selectedAsset.operatingSystem} {selectedAsset.osVersion}</div>
+                  </div>
+                  <div className="detail-item">
+                    <div className="label">Compliance</div>
+                    <div className="value">{selectedAsset.complianceState || 'Unknown'}</div>
+                  </div>
+                  <div className="detail-item">
+                    <div className="label">Management State</div>
+                    <div className="value">{selectedAsset.managementState || 'Unknown'}</div>
+                  </div>
+                  <div className="detail-item">
+                    <div className="label">Ownership</div>
+                    <div className="value">{selectedAsset.ownership || 'Unknown'}</div>
+                  </div>
+                  <div className="detail-item">
+                    <div className="label">Enrolled</div>
+                    <div className="value">{formatDateTime(selectedAsset.enrolledDateTime)}</div>
+                  </div>
+                  <div className="detail-item">
+                    <div className="label">Last Intune Sync</div>
+                    <div className="value">{formatDateTime(selectedAsset.lastSyncDateTime)}</div>
+                  </div>
+                  <div className="detail-item">
+                    <div className="label">Azure AD Device ID</div>
+                    <div className="value mono">{selectedAsset.azureADDeviceId || '—'}</div>
+                  </div>
+                  <div className="detail-item">
+                    <div className="label">Wi-Fi MAC</div>
+                    <div className="value mono">{selectedAsset.wifiMacAddress || '—'}</div>
+                  </div>
+                </>
+              )}
               <div className="detail-item full-width">
                 <div className="label">Notes</div>
                 <div className="value" style={{ fontSize: '13px', color: '#64748b' }}>
@@ -2331,6 +2463,22 @@ function AssetRegistry() {
             <p className="confirm-text" style={{ fontSize: '13px', color: '#94a3b8' }}>
               Are you sure you want to permanently delete these assets?
             </p>
+            {deleteError && (
+              <div
+                role="alert"
+                style={{
+                  marginBottom: '12px',
+                  padding: '10px 12px',
+                  borderRadius: '8px',
+                  background: '#fef2f2',
+                  color: '#b91c1c',
+                  border: '1px solid #fecaca',
+                  fontSize: '13px'
+                }}
+              >
+                {deleteError}
+              </div>
+            )}
             <div className="confirm-footer">
               <button
                 className="cap-back-btn"

@@ -7543,6 +7543,15 @@ const assetSchema = new mongoose.Schema({
   serialNumber: { type: String, required: true, unique: true, trim: true },
   brand: { type: String, default: '' },
   model: { type: String, default: '' },
+  intuneDeviceId: { type: String, default: '' },
+  intuneDeviceName: { type: String, default: '' },
+  operatingSystem: { type: String, default: '' },
+  osVersion: { type: String, default: '' },
+  enrolledDateTime: { type: Date, default: null },
+  lastSyncDateTime: { type: Date, default: null },
+  complianceState: { type: String, default: '' },
+  managementState: { type: String, default: '' },
+  intuneUserPrincipalName: { type: String, default: '' },
   status: {
     type: String,
     enum: ['Assigned', 'Unassigned', 'In Repair', 'Disposed'],
@@ -7630,6 +7639,95 @@ app.post('/api/asset-types', async (req, res) => {
 
 // ===================== ASSET ROUTES =====================
 
+// GET /api/intune/managed-devices - import device inventory from Intune
+app.get('/api/intune/managed-devices', async (req, res) => {
+  try {
+    const token = await getGraphToken();
+    let url = 'https://graph.microsoft.com/v1.0/deviceManagement/managedDevices?$top=999&$select=id,deviceName,serialNumber,manufacturer,model,operatingSystem,osVersion,userId,userDisplayName,userPrincipalName,userEmail,azureADDeviceId,wifiMacAddress,ethernetMacAddress,phoneNumber,imei,managedDeviceOwnerType,deviceCategoryDisplayName,enrolledDateTime,lastSyncDateTime,complianceState,managementState';
+    const devices = [];
+
+    while (url) {
+      const graphRes = await fetch(url, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await graphRes.json();
+
+      if (!graphRes.ok) {
+        console.error('❌ [INTUNE] Managed devices error:', data);
+        return res.status(graphRes.status).json({
+          message: 'Could not retrieve devices from Intune',
+          error: data?.error?.message || 'Microsoft Graph request failed',
+        });
+      }
+
+      devices.push(...(data.value || []));
+      url = data['@odata.nextLink'] || null;
+    }
+
+    const usersByPrincipalName = new Map();
+    try {
+      let usersUrl = 'https://graph.microsoft.com/v1.0/users?$top=999&$select=id,displayName,mail,userPrincipalName,department,jobTitle';
+      while (usersUrl) {
+        const usersRes = await fetch(usersUrl, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        const usersData = await usersRes.json();
+        if (!usersRes.ok) break;
+        for (const user of usersData.value || []) {
+          usersByPrincipalName.set(
+            (user.userPrincipalName || '').toLowerCase(),
+            user
+          );
+        }
+        usersUrl = usersData['@odata.nextLink'] || null;
+      }
+    } catch (userLookupErr) {
+      console.warn('⚠️ [INTUNE] User lookup warning:', userLookupErr.message);
+    }
+
+    const imported = devices
+      .filter(device => device.serialNumber?.trim())
+      .map(device => {
+        const principalName = device.userPrincipalName || device.userEmail || '';
+        const user = usersByPrincipalName.get(principalName.toLowerCase());
+        return {
+          intuneDeviceId: device.id || '',
+          intuneDeviceName: device.deviceName || '',
+          serialNumber: device.serialNumber.trim(),
+          brand: device.manufacturer || '',
+          model: device.model || '',
+          operatingSystem: device.operatingSystem || '',
+          osVersion: device.osVersion || '',
+          azureUserId: device.userId || user?.id || '',
+          userPrincipalName: principalName,
+          userDisplayName: user?.displayName || device.userDisplayName || principalName,
+          userEmail: user?.mail || device.userEmail || principalName,
+          userDepartment: user?.department || '',
+          userJobTitle: user?.jobTitle || '',
+          azureADDeviceId: device.azureADDeviceId || '',
+          wifiMacAddress: device.wifiMacAddress || '',
+          ethernetMacAddress: device.ethernetMacAddress || '',
+          phoneNumber: device.phoneNumber || '',
+          imei: device.imei || '',
+          ownership: device.managedDeviceOwnerType || '',
+          deviceCategory: device.deviceCategoryDisplayName || '',
+          enrolledDateTime: device.enrolledDateTime || null,
+          lastSyncDateTime: device.lastSyncDateTime || null,
+          complianceState: device.complianceState || '',
+          managementState: device.managementState || '',
+        };
+      });
+
+    res.json({ count: imported.length, devices: imported });
+  } catch (err) {
+    console.error('❌ [INTUNE] Managed devices error:', err);
+    res.status(500).json({
+      message: 'Could not retrieve devices from Intune',
+      error: err.message,
+    });
+  }
+});
+
 // GET /api/assets - list all assets
 app.get('/api/assets', async (req, res) => {
   try {
@@ -7697,6 +7795,15 @@ app.post('/api/assets/bulk', async (req, res) => {
       serialNumber: item.serialNumber.trim(),
       brand: item.brand || '',
       model: item.model || '',
+      intuneDeviceId: item.intuneDeviceId || '',
+      intuneDeviceName: item.intuneDeviceName || '',
+      operatingSystem: item.operatingSystem || '',
+      osVersion: item.osVersion || '',
+      enrolledDateTime: item.enrolledDateTime || null,
+      lastSyncDateTime: item.lastSyncDateTime || null,
+      complianceState: item.complianceState || '',
+      managementState: item.managementState || '',
+      intuneUserPrincipalName: item.intuneUserPrincipalName || '',
       purchaseDate: item.purchaseDate || null,
       warrantyExpiry: item.warrantyExpiry || null,
       location: item.location || '',
@@ -7894,36 +8001,6 @@ app.patch('/api/assets/recompute-status', async (req, res) => {
     res.status(500).json({ message: 'Failed to recompute asset statuses', error: err.message });
   }
 });
-// DELETE /api/assets/:id - delete a single asset
-app.delete('/api/assets/:id', async (req, res) => {
-  try {
-    const { id } = req.params;
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-      return res.status(400).json({ message: 'Invalid asset id' });
-    }
-    
-    const asset = await Asset.findById(id);
-    if (!asset) {
-      return res.status(404).json({ message: 'Asset not found' });
-    }
-    
-    const assetTag = asset.assetTag;
-    const serialNumber = asset.serialNumber;
-    
-    await Asset.findByIdAndDelete(id);
-    
-    console.log(`✅ [ASSET] Deleted: ${assetTag} (${serialNumber})`);
-    res.json({ 
-      message: 'Asset deleted successfully', 
-      assetTag, 
-      serialNumber 
-    });
-  } catch (err) {
-    console.error('❌ Delete asset error:', err);
-    res.status(500).json({ message: 'Failed to delete asset', error: err.message });
-  }
-});
-
 // DELETE /api/assets/bulk - delete multiple assets
 app.delete('/api/assets/bulk', async (req, res) => {
   try {
@@ -7956,6 +8033,36 @@ app.delete('/api/assets/bulk', async (req, res) => {
   } catch (err) {
     console.error('❌ Bulk delete assets error:', err);
     res.status(500).json({ message: 'Failed to delete assets', error: err.message });
+  }
+});
+
+// DELETE /api/assets/:id - delete a single asset
+app.delete('/api/assets/:id', async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ message: 'Invalid asset id' });
+    }
+
+    const asset = await Asset.findById(id);
+    if (!asset) {
+      return res.status(404).json({ message: 'Asset not found' });
+    }
+
+    const assetTag = asset.assetTag;
+    const serialNumber = asset.serialNumber;
+
+    await Asset.findByIdAndDelete(id);
+
+    console.log(`✅ [ASSET] Deleted: ${assetTag} (${serialNumber})`);
+    res.json({
+      message: 'Asset deleted successfully',
+      assetTag,
+      serialNumber
+    });
+  } catch (err) {
+    console.error('❌ Delete asset error:', err);
+    res.status(500).json({ message: 'Failed to delete asset', error: err.message });
   }
 });
 // ===================== ASSET ROUTES - EXTENDED =====================
@@ -8029,75 +8136,6 @@ app.patch('/api/assets/:id', async (req, res) => {
   }
 });
 
-// DELETE /api/assets/:id - delete a single asset
-app.delete('/api/assets/:id', async (req, res) => {
-  try {
-    const { id } = req.params;
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-      return res.status(400).json({ message: 'Invalid asset id' });
-    }
-
-    const asset = await Asset.findById(id);
-    if (!asset) {
-      return res.status(404).json({ message: 'Asset not found' });
-    }
-
-    const assetTag = asset.assetTag;
-    const serialNumber = asset.serialNumber;
-
-    await Asset.findByIdAndDelete(id);
-
-    console.log(`✅ [ASSET] Deleted: ${assetTag} (${serialNumber})`);
-    res.json({
-      message: 'Asset deleted successfully',
-      assetTag,
-      serialNumber
-    });
-  } catch (err) {
-    console.error('❌ Delete asset error:', err);
-    res.status(500).json({ message: 'Failed to delete asset', error: err.message });
-  }
-});
-
-// DELETE /api/assets/bulk - delete multiple assets
-app.delete('/api/assets/bulk', async (req, res) => {
-  try {
-    const { ids } = req.body;
-
-    if (!Array.isArray(ids) || ids.length === 0) {
-      return res.status(400).json({ message: 'No asset IDs provided' });
-    }
-
-    // Validate all IDs are valid ObjectIds
-    const validIds = ids.filter(id => mongoose.Types.ObjectId.isValid(id));
-    if (validIds.length === 0) {
-      return res.status(400).json({ message: 'No valid asset IDs provided' });
-    }
-
-    // Find assets to delete (to log their tags/serials)
-    const assetsToDelete = await Asset.find({ _id: { $in: validIds } });
-    const deletedCount = assetsToDelete.length;
-
-    if (deletedCount === 0) {
-      return res.status(404).json({ message: 'No assets found to delete' });
-    }
-
-    const deletedTags = assetsToDelete.map(a => a.assetTag).join(', ');
-
-    // Delete all matching assets
-    const result = await Asset.deleteMany({ _id: { $in: validIds } });
-
-    console.log(`✅ [ASSETS] Bulk deleted ${result.deletedCount} asset(s): ${deletedTags}`);
-    res.json({
-      message: `${result.deletedCount} asset(s) deleted successfully`,
-      deletedCount: result.deletedCount,
-      deletedTags
-    });
-  } catch (err) {
-    console.error('❌ Bulk delete assets error:', err);
-    res.status(500).json({ message: 'Failed to delete assets', error: err.message });
-  }
-});
 
 // ===================== ASSET ACCESS SCHEMA =====================
 const assetAccessSchema = new mongoose.Schema({

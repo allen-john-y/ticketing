@@ -8,7 +8,22 @@ const BACKEND = process.env.REACT_APP_BACKEND_URL;
 const CATEGORIES = ['Hardware', 'Peripheral', 'Networking', 'Furniture', 'Software', 'Other'];
 
 let rowIdCounter = 1;
-const newRow = () => ({ rowId: rowIdCounter++, serialNumber: '', assetTag: '' });
+const newRow = () => ({
+  rowId: rowIdCounter++,
+  serialNumber: '',
+  assetTag: '',
+  intuneDeviceId: '',
+  intuneDeviceName: '',
+  brand: '',
+  model: '',
+  operatingSystem: '',
+  osVersion: '',
+  intuneUserPrincipalName: '',
+  enrolledDateTime: null,
+  lastSyncDateTime: null,
+  complianceState: '',
+  managementState: '',
+});
 
 function CreateAssetRegistry() {
   const navigate = useNavigate();
@@ -37,6 +52,7 @@ function CreateAssetRegistry() {
   const [showPaste, setShowPaste] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
+  const [importingIntune, setImportingIntune] = useState(false);
   const [error, setError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
 
@@ -134,6 +150,57 @@ function CreateAssetRegistry() {
     setShowPaste(false);
   };
 
+  const handleIntuneImport = async () => {
+    setImportingIntune(true);
+    setError('');
+    setSuccessMsg('');
+    try {
+      const res = await axios.get(`${BACKEND}/api/intune/managed-devices`);
+      const devices = (res.data?.devices || []).filter(device =>
+        device.serialNumber &&
+        device.serialNumber !== '0' &&
+        device.serialNumber.toLowerCase() !== 'unknown'
+      );
+
+      if (devices.length === 0) {
+        setError('No valid devices were returned by Intune.');
+        return;
+      }
+
+      const prefix = tagPrefix(selectedType?.name);
+      setRows(devices.map((device, idx) => ({
+        rowId: rowIdCounter++,
+        serialNumber: device.serialNumber.trim(),
+        assetTag: `${prefix}-${String(idx + 1).padStart(4, '0')}`,
+        intuneDeviceId: device.intuneDeviceId,
+        intuneDeviceName: device.intuneDeviceName,
+        brand: device.brand,
+        model: device.model,
+        operatingSystem: device.operatingSystem,
+        osVersion: device.osVersion,
+        intuneUserPrincipalName: device.userPrincipalName,
+        enrolledDateTime: device.enrolledDateTime,
+        lastSyncDateTime: device.lastSyncDateTime,
+        complianceState: device.complianceState,
+        managementState: device.managementState,
+      })));
+      setBatch(prev => ({
+        ...prev,
+        notes: prev.notes || 'Fetched directly from Microsoft Intune',
+      }));
+      setSuccessMsg(`${devices.length} devices fetched from Intune. Review before saving.`);
+    } catch (err) {
+      console.error('Error importing Intune devices:', err);
+      setError(
+        err.response?.data?.message ||
+        err.response?.data?.error ||
+        'Could not import devices from Intune.'
+      );
+    } finally {
+      setImportingIntune(false);
+    }
+  };
+
   const validRows = rows.filter(r => r.serialNumber.trim());
 
   // ── Submit ────────────────────────────────────────────────────────
@@ -161,10 +228,19 @@ function CreateAssetRegistry() {
       const items = validRows.map((r, idx) => ({
         name: selectedType.name,
         type: selectedType.name,
-        brand: batch.brand,
-        model: batch.model,
+        brand: r.brand || batch.brand,
+        model: r.model || batch.model,
         serialNumber: r.serialNumber.trim(),
         assetTag: r.assetTag.trim() || `${tagPrefix(selectedType.name)}-${String(idx + 1).padStart(4, '0')}`,
+        intuneDeviceId: r.intuneDeviceId,
+        intuneDeviceName: r.intuneDeviceName,
+        operatingSystem: r.operatingSystem,
+        osVersion: r.osVersion,
+        intuneUserPrincipalName: r.intuneUserPrincipalName,
+        enrolledDateTime: r.enrolledDateTime,
+        lastSyncDateTime: r.lastSyncDateTime,
+        complianceState: r.complianceState,
+        managementState: r.managementState,
         purchaseDate: batch.purchaseDate || null,
         warrantyExpiry: batch.warrantyExpiry || null,
         location: batch.location,
@@ -578,6 +654,13 @@ function CreateAssetRegistry() {
         <div className="cap-hint">Add one row per physical unit. Asset tags are suggested automatically but editable.</div>
 
         <div className="cap-toolbar">
+          <button
+            className="cap-primary-btn"
+            onClick={handleIntuneImport}
+            disabled={importingIntune}
+          >
+            {importingIntune ? 'Fetching from Intune…' : 'Fetch devices from Intune'}
+          </button>
           <button className="cap-small-btn" onClick={addRow}>+ Add row</button>
           <button className="cap-small-btn" onClick={() => addRows(5)}>+ Add 5 rows</button>
           <button className="cap-small-btn" onClick={applySuggestedTags}>Auto-fill asset tags</button>

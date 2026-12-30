@@ -2,7 +2,6 @@ import React, { useState, useRef, useEffect } from 'react';
 import { AuthenticatedTemplate, UnauthenticatedTemplate, useMsal } from '@azure/msal-react';
 import { InteractionRequiredAuthError } from '@azure/msal-browser';
 import { BrowserRouter as Router, Route, Routes, useNavigate, useLocation } from 'react-router-dom';
-import Snowfall from 'react-snowfall';
 import Login from './Login';
 import Home from './Home';
 import Requests from './Requests';
@@ -2204,10 +2203,6 @@ function AppContent() {
 
   return (
     <Router>
-      <Snowfall
-        snowflakeCount={100}
-        style={{ position: 'fixed', width: '100vw', height: '100vh', zIndex: 1000 }}
-      />
       <AuthenticatedTemplate>
         <Header logout={handleLogout} />
       </AuthenticatedTemplate>
